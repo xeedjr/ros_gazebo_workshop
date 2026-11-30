@@ -399,10 +399,15 @@ def generate_launch_description():
           'wait_imu_to_init':False,
           'use_sim_time':use_sim_time,
            'always_check_imu_tf': False,
-           'Rtabmap/ImagesAlreadyRectified':"true",
-           'Rtabmap/Odom/Strategy': 1,
-           #'Vis/FeatureType': "8",
-           'publish_tf':True}]
+            'Rtabmap/ImagesAlreadyRectified':"true",
+            'Rtabmap/Odom/Strategy': 0,
+             #'Vis/FeatureType': "8",
+             # GPU feature detection (requires the CUDA-enabled rtabmap build;
+             # falls back to CPU automatically if no GPU/OpenCV-CUDA is present).
+             # rtabmap_ros declares ORB/Gpu as a string, so pass 'true' (a bool
+             # aborts the node with InvalidParameterTypeException).
+              'ORB/Gpu': 'true',
+              'publish_tf':True}]
 
     parameters_slam=[{
           'frame_id':'base_link',
@@ -413,9 +418,68 @@ def generate_launch_description():
           'subscribe_odom_info':True,
           'wait_imu_to_init':False,
           'use_sim_time':use_sim_time,
-          'always_check_imu_tf': False,
-          'Grid/MaxObstacleHeight': "0.35",
-          'publish_tf':True}]
+           'always_check_imu_tf': False,
+            'Grid/MaxObstacleHeight': "0.35",
+            # Finer grid/octomap resolution (default 0.05). The octomap is built as
+            # RtabmapColorOcTree(Grid/CellSize), so 0.05 made the floor a 5cm-thick
+            # block whose top (z=+0.025) rose above the robot base (z=0), making the
+            # robot look sunk into the ground. 0.02 -> ~2cm floor block, robot sits
+            # visibly on top. Also sets the 2D occupancy grid / Nav2 costmap res.
+            'Grid/CellSize': "0.02",
+             # GPU feature detection for loop-closure BOW features
+             # (requires the CUDA-enabled rtabmap build; falls back to CPU
+             # automatically if no GPU/OpenCV-CUDA is present).
+             # rtabmap_ros declares ORB/Gpu as a string, so pass 'true' (a bool
+             # aborts the node with InvalidParameterTypeException).
+             'ORB/Gpu': 'true',
+
+             # ---- Loop closure tuning ----
+             # Evidence from the 2026-11-29 run (~90 min, ~1700 nodes):
+             # ZERO accepted loop closures - the map twist is accumulated
+             # VO drift, because CORRECT loop corrections were rejected:
+             #  - "Ignoring local loop closure ... transform is too large
+             #    (1.01-1.31m > 1.00m)": the default
+             #    RGBD/ProximityPathFilteringRadius=1.0 gate rejected good
+             #    revisits by millimeters.
+             #  - 36x "Rejecting all added loop closures ... OptimizeMaxError":
+             #    odometry claims ~3cm stddev while real drift at revisited
+             #    places is 10cm-1.3m, so the optimizer over-trusts odometry
+             #    links and refuses even correct loop corrections.
+             #
+             # Fix: let correct local loops through and make the stereo
+             # odometry covariance more honest so loop links can compete in
+             # graph optimization. The OptimizeMaxError validation (default
+             # 3.0) is kept - in that run it correctly rejected the truly
+             # wrong loops (1.2m / 21deg inconsistencies).
+
+             # 1) Local-space loop gate: allow up to 2m of correction
+             #    (log showed correct loops at 1.01-1.31m). Still only truly
+             #    local matches qualify (search range RGBD/LocalRadius=10m).
+             'RGBD/ProximityPathFilteringRadius': '2.0',
+
+             # 2) Odometry covariance honesty: the stereo default 4 makes the
+             #    VO covariance very tight (~3cm claimed). Sim stereo depth is
+             #    clean, so use the "accurate depth" value 2 -> larger, more
+             #    honest covariance, and loop links can win over odometry
+             #    links in graph optimization.
+             'Vis/PnPVarianceMedianRatio': '2',
+
+             # 3) If two consecutive loops fail validation on the same old
+             #    accepted loop, remove that old link and re-optimize
+             #    (un-twists the map mid-run if a bad loop slipped through;
+             #    the -d db is in-memory, so there is no stale file to delete).
+             'RGBD/OptimizeMaxErrorRepairRadius': '5.0',
+
+             # 4) More BOW retrieval candidates so the true node is more
+             #    likely to be in the hypothesis set (threshold unchanged).
+             'Rtabmap/MaxRetrieved': '5',
+
+             # Optional fallback if false loops persist: use BRISK (more
+             # distinctive than GFTT/ORB in repetitive scenes; CPU-only, so
+             # ORB/Gpu no longer applies - fine in sim).
+             # 'Kp/DetectorStrategy': '7',
+
+             'publish_tf':True}]
 
     remappings=[
           ('left/image_rect', '/stereo/stereo_camera/left/image_rect'),
@@ -484,12 +548,14 @@ def generate_launch_description():
             )
 
             # Nav2 lifecycle transitions (configure + activate) are driven
-            # explicitly, because the nav2 lifecycle_manager (autostart) stalls
-            # forever waiting for collision_monitor, which is not launched here
-            # (its node_names list is hardcoded in nav2's navigation_launch.py).
-            # The script waits for the nodes, then configures/activates them with
-            # behavior_server active before bt_navigator (so the Spin/BackUp/Wait
-            # action servers exist when bt_navigator loads its behavior tree).
+            # explicitly as a safety net: nav2's navigation_launch.py also runs
+            # the lifecycle_manager (autostart), but it activates nodes in a
+            # hardcoded order with bt_navigator before behavior_server, which
+            # fails ("Action server spin not available"). The script waits for
+            # the nodes, then configures/activates them with behavior_server
+            # active before bt_navigator (so the Spin/BackUp/Wait action
+            # servers exist when bt_navigator loads its behavior tree) and
+            # retries bt_navigator activation.
             nav2_lifecycle_script = os.path.join(
                 pkg_project_bringup, 'launch', 'activate_nav2_lifecycle.sh')
             delayed_nav2_lifecycle = TimerAction(

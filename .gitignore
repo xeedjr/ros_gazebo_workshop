@@ -1,6 +1,9 @@
 data/project_ws/build/
 data/project_ws/install/
 data/project_ws/log/
+# third-party RTAB-Map sources, cloned by build2.sh if missing
+data/project_ws/src/rtabmap/
+data/project_ws/src/rtabmap_ros/
 
 *.pyc
 core.*

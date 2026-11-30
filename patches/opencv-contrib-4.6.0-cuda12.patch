@@ -1,0 +1,1864 @@
+diff -ruN orig_check/opencv_contrib-4.6.0/modules/cudaarithm/src/cuda/lut.cu opencv_contrib-4.6.0/modules/cudaarithm/src/cuda/lut.cu
+--- a/modules/cudaarithm/src/cuda/lut.cu	2022-06-05 18:13:46.000000000 +0300
++++ b/modules/cudaarithm/src/cuda/lut.cu	2026-11-28 20:58:52.951047348 +0200
+@@ -60,8 +60,6 @@
+ 
+ namespace cv { namespace cuda {
+ 
+-    texture<uchar, cudaTextureType1D, cudaReadModeElementType> texLutTable;
+-
+     LookUpTableImpl::LookUpTableImpl(InputArray _lut)
+     {
+         if (_lut.kind() == _InputArray::CUDA_GPU_MAT)
+@@ -77,43 +75,26 @@
+         CV_Assert( d_lut.depth() == CV_8U );
+         CV_Assert( d_lut.rows == 1 && d_lut.cols == 256 );
+ 
+-        cc30 = deviceSupports(FEATURE_SET_COMPUTE_30);
++        CV_Assert( deviceSupports(FEATURE_SET_COMPUTE_30) );
+ 
+-        if (cc30)
+-        {
+-            // Use the texture object
+-            cudaResourceDesc texRes;
+-            std::memset(&texRes, 0, sizeof(texRes));
+-            texRes.resType = cudaResourceTypeLinear;
+-            texRes.res.linear.devPtr = d_lut.data;
+-            texRes.res.linear.desc = cudaCreateChannelDesc<uchar>();
+-            texRes.res.linear.sizeInBytes = 256 * d_lut.channels() * sizeof(uchar);
++        // Use the texture object
++        cudaResourceDesc texRes;
++        std::memset(&texRes, 0, sizeof(texRes));
++        texRes.resType = cudaResourceTypeLinear;
++        texRes.res.linear.devPtr = d_lut.data;
++        texRes.res.linear.desc = cudaCreateChannelDesc<uchar>();
++        texRes.res.linear.sizeInBytes = 256 * d_lut.channels() * sizeof(uchar);
+ 
+-            cudaTextureDesc texDescr;
+-            std::memset(&texDescr, 0, sizeof(texDescr));
++        cudaTextureDesc texDescr;
++        std::memset(&texDescr, 0, sizeof(texDescr));
+ 
+-            CV_CUDEV_SAFE_CALL( cudaCreateTextureObject(&texLutTableObj, &texRes, &texDescr, 0) );
+-        }
+-        else
+-        {
+-            // Use the texture reference
+-            cudaChannelFormatDesc desc = cudaCreateChannelDesc<uchar>();
+-            CV_CUDEV_SAFE_CALL( cudaBindTexture(0, &texLutTable, d_lut.data, &desc) );
+-        }
++        CV_CUDEV_SAFE_CALL( cudaCreateTextureObject(&texLutTableObj, &texRes, &texDescr, 0) );
+     }
+ 
+     LookUpTableImpl::~LookUpTableImpl()
+     {
+-        if (cc30)
+-        {
+-            // Use the texture object
+-            cudaDestroyTextureObject(texLutTableObj);
+-        }
+-        else
+-        {
+-            // Use the texture reference
+-            cudaUnbindTexture(texLutTable);
+-        }
++        // Use the texture object
++        cudaDestroyTextureObject(texLutTableObj);
+     }
+ 
+     struct LutTablePtrC1
+@@ -125,13 +106,8 @@
+ 
+         __device__ __forceinline__ uchar operator ()(uchar, uchar x) const
+         {
+-        #if CV_CUDEV_ARCH < 300
+-            // Use the texture reference
+-            return tex1Dfetch(texLutTable, x);
+-        #else
+             // Use the texture object
+             return tex1Dfetch<uchar>(texLutTableObj, x);
+-        #endif
+         }
+     };
+     struct LutTablePtrC3
+@@ -143,13 +119,8 @@
+ 
+         __device__ __forceinline__ uchar3 operator ()(const uchar3&, const uchar3& x) const
+         {
+-        #if CV_CUDEV_ARCH < 300
+-            // Use the texture reference
+-            return make_uchar3(tex1Dfetch(texLutTable, x.x * 3), tex1Dfetch(texLutTable, x.y * 3 + 1), tex1Dfetch(texLutTable, x.z * 3 + 2));
+-        #else
+             // Use the texture object
+             return make_uchar3(tex1Dfetch<uchar>(texLutTableObj, x.x * 3), tex1Dfetch<uchar>(texLutTableObj, x.y * 3 + 1), tex1Dfetch<uchar>(texLutTableObj, x.z * 3 + 2));
+-        #endif
+         }
+     };
+ 
+diff -ruN orig_check/opencv_contrib-4.6.0/modules/cudaarithm/src/lut.hpp opencv_contrib-4.6.0/modules/cudaarithm/src/lut.hpp
+--- a/modules/cudaarithm/src/lut.hpp	2022-06-05 18:13:46.000000000 +0300
++++ b/modules/cudaarithm/src/lut.hpp	2026-11-28 20:58:52.951047348 +0200
+@@ -22,7 +22,6 @@
+ private:
+     GpuMat d_lut;
+     cudaTextureObject_t texLutTableObj;
+-    bool cc30;
+ };
+ 
+ } }
+diff -ruN orig_check/opencv_contrib-4.6.0/modules/cudaimgproc/src/cuda/canny.cu opencv_contrib-4.6.0/modules/cudaimgproc/src/cuda/canny.cu
+--- a/modules/cudaimgproc/src/cuda/canny.cu	2022-06-05 18:13:46.000000000 +0300
++++ b/modules/cudaimgproc/src/cuda/canny.cu	2026-11-28 20:58:52.952047364 +0200
+@@ -102,17 +102,6 @@
+         int yoff;
+     };
+ 
+-    texture<uchar, cudaTextureType2D, cudaReadModeElementType> tex_src(false, cudaFilterModePoint, cudaAddressModeClamp);
+-    struct SrcTexRef : SrcTex
+-    {
+-        __host__ SrcTexRef(int _xoff, int _yoff) : SrcTex(_xoff, _yoff) {}
+-
+-        __device__ __forceinline__ int operator ()(int y, int x) const override
+-        {
+-            return tex2D(tex_src, x + xoff, y + yoff);
+-        }
+-    };
+-
+     struct SrcTexObj : SrcTex
+     {
+         __host__ SrcTexObj(int _xoff, int _yoff, cudaTextureObject_t _tex_src_object) : SrcTex(_xoff, _yoff), tex_src_object(_tex_src_object) { }
+@@ -152,62 +141,36 @@
+         const dim3 block(16, 16);
+         const dim3 grid(divUp(mag.cols, block.x), divUp(mag.rows, block.y));
+ 
+-        bool cc30 = deviceSupports(FEATURE_SET_COMPUTE_30);
+-
+-        if (cc30)
+-        {
+-            cudaTextureDesc texDesc;
+-            memset(&texDesc, 0, sizeof(texDesc));
+-            texDesc.addressMode[0] = cudaAddressModeClamp;
+-            texDesc.addressMode[1] = cudaAddressModeClamp;
+-            texDesc.addressMode[2] = cudaAddressModeClamp;
++        cudaTextureDesc texDesc;
++        memset(&texDesc, 0, sizeof(texDesc));
++        texDesc.addressMode[0] = cudaAddressModeClamp;
++        texDesc.addressMode[1] = cudaAddressModeClamp;
++        texDesc.addressMode[2] = cudaAddressModeClamp;
+ 
+-            cudaTextureObject_t tex = 0;
+-            createTextureObjectPitch2D(&tex, srcWhole, texDesc);
++        cudaTextureObject_t tex = 0;
++        createTextureObjectPitch2D(&tex, srcWhole, texDesc);
+ 
+-            SrcTexObj src(xoff, yoff, tex);
++        SrcTexObj src(xoff, yoff, tex);
+ 
+-            if (L2Grad)
+-            {
+-                L2 norm;
+-                calcMagnitudeKernel<<<grid, block, 0, stream>>>(src, dx, dy, mag, norm);
+-            }
+-            else
+-            {
+-                L1 norm;
+-                calcMagnitudeKernel<<<grid, block, 0, stream>>>(src, dx, dy, mag, norm);
+-            }
+-
+-            cudaSafeCall( cudaGetLastError() );
+-
+-            if (stream == NULL)
+-                cudaSafeCall( cudaDeviceSynchronize() );
+-            else
+-                cudaSafeCall( cudaStreamSynchronize(stream) );
+-
+-            cudaSafeCall( cudaDestroyTextureObject(tex) );
++        if (L2Grad)
++        {
++            L2 norm;
++            calcMagnitudeKernel<<<grid, block, 0, stream>>>(src, dx, dy, mag, norm);
+         }
+         else
+         {
+-            bindTexture(&tex_src, srcWhole);
+-            SrcTexRef src(xoff, yoff);
++            L1 norm;
++            calcMagnitudeKernel<<<grid, block, 0, stream>>>(src, dx, dy, mag, norm);
++        }
+ 
+-            if (L2Grad)
+-            {
+-                L2 norm;
+-                calcMagnitudeKernel<<<grid, block, 0, stream>>>(src, dx, dy, mag, norm);
+-            }
+-            else
+-            {
+-                L1 norm;
+-                calcMagnitudeKernel<<<grid, block, 0, stream>>>(src, dx, dy, mag, norm);
+-            }
++        cudaSafeCall( cudaGetLastError() );
+ 
+-            cudaSafeCall( cudaGetLastError() );
++        if (stream == NULL)
++            cudaSafeCall( cudaDeviceSynchronize() );
++        else
++            cudaSafeCall( cudaStreamSynchronize(stream) );
+ 
+-            if (stream == NULL)
+-                cudaSafeCall( cudaDeviceSynchronize() );
+-        }
++        cudaSafeCall( cudaDestroyTextureObject(tex) );
+     }
+ 
+     void calcMagnitude(PtrStepSzi dx, PtrStepSzi dy, PtrStepSzf mag, bool L2Grad, cudaStream_t stream)
+@@ -229,59 +192,6 @@
+ 
+ namespace canny
+ {
+-    texture<float, cudaTextureType2D, cudaReadModeElementType> tex_mag(false, cudaFilterModePoint, cudaAddressModeClamp);
+-    __global__ void calcMapKernel(const PtrStepSzi dx, const PtrStepi dy, PtrStepi map, const float low_thresh, const float high_thresh)
+-    {
+-        const int CANNY_SHIFT = 15;
+-        const int TG22 = (int)(0.4142135623730950488016887242097*(1<<CANNY_SHIFT) + 0.5);
+-
+-        const int x = blockIdx.x * blockDim.x + threadIdx.x;
+-        const int y = blockIdx.y * blockDim.y + threadIdx.y;
+-
+-        if (x == 0 || x >= dx.cols - 1 || y == 0 || y >= dx.rows - 1)
+-            return;
+-
+-        int dxVal = dx(y, x);
+-        int dyVal = dy(y, x);
+-
+-        const int s = (dxVal ^ dyVal) < 0 ? -1 : 1;
+-        const float m = tex2D(tex_mag, x, y);
+-
+-        dxVal = ::abs(dxVal);
+-        dyVal = ::abs(dyVal);
+-
+-        // 0 - the pixel can not belong to an edge
+-        // 1 - the pixel might belong to an edge
+-        // 2 - the pixel does belong to an edge
+-        int edge_type = 0;
+-
+-        if (m > low_thresh)
+-        {
+-            const int tg22x = dxVal * TG22;
+-            const int tg67x = tg22x + ((dxVal + dxVal) << CANNY_SHIFT);
+-
+-            dyVal <<= CANNY_SHIFT;
+-
+-            if (dyVal < tg22x)
+-            {
+-                if (m > tex2D(tex_mag, x - 1, y) && m >= tex2D(tex_mag, x + 1, y))
+-                    edge_type = 1 + (int)(m > high_thresh);
+-            }
+-            else if(dyVal > tg67x)
+-            {
+-                if (m > tex2D(tex_mag, x, y - 1) && m >= tex2D(tex_mag, x, y + 1))
+-                    edge_type = 1 + (int)(m > high_thresh);
+-            }
+-            else
+-            {
+-                if (m > tex2D(tex_mag, x - s, y - 1) && m >= tex2D(tex_mag, x + s, y + 1))
+-                    edge_type = 1 + (int)(m > high_thresh);
+-            }
+-        }
+-
+-        map(y, x) = edge_type;
+-    }
+-
+     __global__ void calcMapKernel(const PtrStepSzi dx, const PtrStepi dy, PtrStepi map, const float low_thresh, const float high_thresh, cudaTextureObject_t tex_mag)
+     {
+         const int CANNY_SHIFT = 15;
+@@ -339,46 +249,33 @@
+         const dim3 block(16, 16);
+         const dim3 grid(divUp(dx.cols, block.x), divUp(dx.rows, block.y));
+ 
+-        if (deviceSupports(FEATURE_SET_COMPUTE_30))
+-        {
+-            // Use the texture object
+-            cudaResourceDesc resDesc;
+-            memset(&resDesc, 0, sizeof(resDesc));
+-            resDesc.resType = cudaResourceTypePitch2D;
+-            resDesc.res.pitch2D.devPtr = mag.ptr();
+-            resDesc.res.pitch2D.height = mag.rows;
+-            resDesc.res.pitch2D.width = mag.cols;
+-            resDesc.res.pitch2D.pitchInBytes = mag.step;
+-            resDesc.res.pitch2D.desc = cudaCreateChannelDesc<float>();
+-
+-            cudaTextureDesc texDesc;
+-            memset(&texDesc, 0, sizeof(texDesc));
+-            texDesc.addressMode[0] = cudaAddressModeClamp;
+-            texDesc.addressMode[1] = cudaAddressModeClamp;
+-            texDesc.addressMode[2] = cudaAddressModeClamp;
+-
+-            cudaTextureObject_t tex=0;
+-            cudaCreateTextureObject(&tex, &resDesc, &texDesc, NULL);
+-            calcMapKernel<<<grid, block, 0, stream>>>(dx, dy, map, low_thresh, high_thresh, tex);
+-            cudaSafeCall( cudaGetLastError() );
+-
+-            if (stream == NULL)
+-                cudaSafeCall( cudaDeviceSynchronize() );
+-            else
+-                cudaSafeCall( cudaStreamSynchronize(stream) );
++        // Use the texture object
++        cudaResourceDesc resDesc;
++        memset(&resDesc, 0, sizeof(resDesc));
++        resDesc.resType = cudaResourceTypePitch2D;
++        resDesc.res.pitch2D.devPtr = mag.ptr();
++        resDesc.res.pitch2D.height = mag.rows;
++        resDesc.res.pitch2D.width = mag.cols;
++        resDesc.res.pitch2D.pitchInBytes = mag.step;
++        resDesc.res.pitch2D.desc = cudaCreateChannelDesc<float>();
++
++        cudaTextureDesc texDesc;
++        memset(&texDesc, 0, sizeof(texDesc));
++        texDesc.addressMode[0] = cudaAddressModeClamp;
++        texDesc.addressMode[1] = cudaAddressModeClamp;
++        texDesc.addressMode[2] = cudaAddressModeClamp;
++
++        cudaTextureObject_t tex=0;
++        cudaCreateTextureObject(&tex, &resDesc, &texDesc, NULL);
++        calcMapKernel<<<grid, block, 0, stream>>>(dx, dy, map, low_thresh, high_thresh, tex);
++        cudaSafeCall( cudaGetLastError() );
+ 
+-            cudaSafeCall( cudaDestroyTextureObject(tex) );
+-        }
++        if (stream == NULL)
++            cudaSafeCall( cudaDeviceSynchronize() );
+         else
+-        {
+-            // Use the texture reference
+-            bindTexture(&tex_mag, mag);
+-            calcMapKernel<<<grid, block, 0, stream>>>(dx, dy, map, low_thresh, high_thresh);
+-            cudaSafeCall( cudaGetLastError() );
++            cudaSafeCall( cudaStreamSynchronize(stream) );
+ 
+-            if (stream == NULL)
+-                cudaSafeCall( cudaDeviceSynchronize() );
+-        }
++        cudaSafeCall( cudaDestroyTextureObject(tex) );
+     }
+ }
+ 
+diff -ruN orig_check/opencv_contrib-4.6.0/modules/cudaimgproc/src/cuda/corners.cu opencv_contrib-4.6.0/modules/cudaimgproc/src/cuda/corners.cu
+--- a/modules/cudaimgproc/src/cuda/corners.cu	2022-06-05 18:13:46.000000000 +0300
++++ b/modules/cudaimgproc/src/cuda/corners.cu	2026-11-28 21:23:06.007152405 +0200
+@@ -49,6 +49,7 @@
+ #include "opencv2/core/cuda/border_interpolate.hpp"
+ 
+ #include "opencv2/opencv_modules.hpp"
++#include <opencv2/cudev/ptr2d/texture.hpp>
+ 
+ #ifdef HAVE_OPENCV_CUDAFILTERS
+ 
+@@ -58,10 +59,7 @@
+     {
+         /////////////////////////////////////////// Corner Harris /////////////////////////////////////////////////
+ 
+-        texture<float, cudaTextureType2D, cudaReadModeElementType> harrisDxTex(0, cudaFilterModePoint, cudaAddressModeClamp);
+-        texture<float, cudaTextureType2D, cudaReadModeElementType> harrisDyTex(0, cudaFilterModePoint, cudaAddressModeClamp);
+-
+-        __global__ void cornerHarris_kernel(const int block_size, const float k, PtrStepSzf dst)
++        __global__ void cornerHarris_kernel(cv::cudev::TexturePtr<float> texDx, cv::cudev::TexturePtr<float> texDy, const int block_size, const float k, PtrStepSzf dst)
+         {
+             const int x = blockIdx.x * blockDim.x + threadIdx.x;
+             const int y = blockIdx.y * blockDim.y + threadIdx.y;
+@@ -81,8 +79,8 @@
+                 {
+                     for (int j = jbegin; j < jend; ++j)
+                     {
+-                        float dx = tex2D(harrisDxTex, j, i);
+-                        float dy = tex2D(harrisDyTex, j, i);
++                        float dx = texDx(i, j);
++                        float dy = texDy(i, j);
+ 
+                         a += dx * dx;
+                         b += dx * dy;
+@@ -95,7 +93,7 @@
+         }
+ 
+         template <typename BR, typename BC>
+-        __global__ void cornerHarris_kernel(const int block_size, const float k, PtrStepSzf dst, const BR border_row, const BC border_col)
++        __global__ void cornerHarris_kernel(cv::cudev::TexturePtr<float> texDx, cv::cudev::TexturePtr<float> texDy, const int block_size, const float k, PtrStepSzf dst, const BR border_row, const BC border_col)
+         {
+             const int x = blockIdx.x * blockDim.x + threadIdx.x;
+             const int y = blockIdx.y * blockDim.y + threadIdx.y;
+@@ -119,8 +117,8 @@
+                     {
+                         const int x = border_row.idx_col(j);
+ 
+-                        float dx = tex2D(harrisDxTex, x, y);
+-                        float dy = tex2D(harrisDyTex, x, y);
++                        float dx = texDx(y, x);
++                        float dy = texDy(y, x);
+ 
+                         a += dx * dx;
+                         b += dx * dy;
+@@ -137,21 +135,21 @@
+             dim3 block(32, 8);
+             dim3 grid(divUp(Dx.cols, block.x), divUp(Dx.rows, block.y));
+ 
+-            bindTexture(&harrisDxTex, Dx);
+-            bindTexture(&harrisDyTex, Dy);
++            cv::cudev::Texture<float> texDx(cv::cudev::globPtr(Dx.data, Dx.step, Dx.rows, Dx.cols));
++            cv::cudev::Texture<float> texDy(cv::cudev::globPtr(Dy.data, Dy.step, Dy.rows, Dy.cols));
+ 
+             switch (border_type)
+             {
+             case BORDER_REFLECT101:
+-                cornerHarris_kernel<<<grid, block, 0, stream>>>(block_size, k, dst, BrdRowReflect101<void>(Dx.cols), BrdColReflect101<void>(Dx.rows));
++                cornerHarris_kernel<<<grid, block, 0, stream>>>(texDx, texDy, block_size, k, dst, BrdRowReflect101<void>(Dx.cols), BrdColReflect101<void>(Dx.rows));
+                 break;
+ 
+             case BORDER_REFLECT:
+-                cornerHarris_kernel<<<grid, block, 0, stream>>>(block_size, k, dst, BrdRowReflect<void>(Dx.cols), BrdColReflect<void>(Dx.rows));
++                cornerHarris_kernel<<<grid, block, 0, stream>>>(texDx, texDy, block_size, k, dst, BrdRowReflect<void>(Dx.cols), BrdColReflect<void>(Dx.rows));
+                 break;
+ 
+             case BORDER_REPLICATE:
+-                cornerHarris_kernel<<<grid, block, 0, stream>>>(block_size, k, dst);
++                cornerHarris_kernel<<<grid, block, 0, stream>>>(texDx, texDy, block_size, k, dst);
+                 break;
+             }
+ 
+@@ -163,10 +161,7 @@
+ 
+         /////////////////////////////////////////// Corner Min Eigen Val /////////////////////////////////////////////////
+ 
+-        texture<float, cudaTextureType2D, cudaReadModeElementType> minEigenValDxTex(0, cudaFilterModePoint, cudaAddressModeClamp);
+-        texture<float, cudaTextureType2D, cudaReadModeElementType> minEigenValDyTex(0, cudaFilterModePoint, cudaAddressModeClamp);
+-
+-        __global__ void cornerMinEigenVal_kernel(const int block_size, PtrStepSzf dst)
++        __global__ void cornerMinEigenVal_kernel(cv::cudev::TexturePtr<float> texMinEigenValDx, cv::cudev::TexturePtr<float> texMinEigenValDy, const int block_size, PtrStepSzf dst)
+         {
+             const int x = blockIdx.x * blockDim.x + threadIdx.x;
+             const int y = blockIdx.y * blockDim.y + threadIdx.y;
+@@ -186,8 +181,8 @@
+                 {
+                     for (int j = jbegin; j < jend; ++j)
+                     {
+-                        float dx = tex2D(minEigenValDxTex, j, i);
+-                        float dy = tex2D(minEigenValDyTex, j, i);
++                        float dx = texMinEigenValDx(i, j);
++                        float dy = texMinEigenValDy(i, j);
+ 
+                         a += dx * dx;
+                         b += dx * dy;
+@@ -204,7 +199,7 @@
+ 
+ 
+         template <typename BR, typename BC>
+-        __global__ void cornerMinEigenVal_kernel(const int block_size, PtrStepSzf dst, const BR border_row, const BC border_col)
++        __global__ void cornerMinEigenVal_kernel(cv::cudev::TexturePtr<float> texMinEigenValDx, cv::cudev::TexturePtr<float> texMinEigenValDy, const int block_size, PtrStepSzf dst, const BR border_row, const BC border_col)
+         {
+             const int x = blockIdx.x * blockDim.x + threadIdx.x;
+             const int y = blockIdx.y * blockDim.y + threadIdx.y;
+@@ -228,8 +223,8 @@
+                     {
+                         int x = border_row.idx_col(j);
+ 
+-                        float dx = tex2D(minEigenValDxTex, x, y);
+-                        float dy = tex2D(minEigenValDyTex, x, y);
++                        float dx = texMinEigenValDx(y, x);
++                        float dy = texMinEigenValDy(y, x);
+ 
+                         a += dx * dx;
+                         b += dx * dy;
+@@ -249,21 +244,21 @@
+             dim3 block(32, 8);
+             dim3 grid(divUp(Dx.cols, block.x), divUp(Dx.rows, block.y));
+ 
+-            bindTexture(&minEigenValDxTex, Dx);
+-            bindTexture(&minEigenValDyTex, Dy);
++            cv::cudev::Texture<float> texMinEigenValDx(cv::cudev::globPtr(Dx.data, Dx.step, Dx.rows, Dx.cols));
++            cv::cudev::Texture<float> texMinEigenValDy(cv::cudev::globPtr(Dy.data, Dy.step, Dy.rows, Dy.cols));
+ 
+             switch (border_type)
+             {
+             case BORDER_REFLECT101:
+-                cornerMinEigenVal_kernel<<<grid, block, 0, stream>>>(block_size, dst, BrdRowReflect101<void>(Dx.cols), BrdColReflect101<void>(Dx.rows));
++                cornerMinEigenVal_kernel<<<grid, block, 0, stream>>>(texMinEigenValDx, texMinEigenValDy, block_size, dst, BrdRowReflect101<void>(Dx.cols), BrdColReflect101<void>(Dx.rows));
+                 break;
+ 
+             case BORDER_REFLECT:
+-                cornerMinEigenVal_kernel<<<grid, block, 0, stream>>>(block_size, dst, BrdRowReflect<void>(Dx.cols), BrdColReflect<void>(Dx.rows));
++                cornerMinEigenVal_kernel<<<grid, block, 0, stream>>>(texMinEigenValDx, texMinEigenValDy, block_size, dst, BrdRowReflect<void>(Dx.cols), BrdColReflect<void>(Dx.rows));
+                 break;
+ 
+             case BORDER_REPLICATE:
+-                cornerMinEigenVal_kernel<<<grid, block, 0, stream>>>(block_size, dst);
++                cornerMinEigenVal_kernel<<<grid, block, 0, stream>>>(texMinEigenValDx, texMinEigenValDy, block_size, dst);
+                 break;
+             }
+ 
+diff -ruN orig_check/opencv_contrib-4.6.0/modules/cudaimgproc/src/cuda/debayer.cu opencv_contrib-4.6.0/modules/cudaimgproc/src/cuda/debayer.cu
+--- a/modules/cudaimgproc/src/cuda/debayer.cu	2022-06-05 18:13:46.000000000 +0300
++++ b/modules/cudaimgproc/src/cuda/debayer.cu	2026-11-28 20:58:52.953047380 +0200
+@@ -389,10 +389,8 @@
+     //
+     // ported to CUDA
+ 
+-    texture<uchar, cudaTextureType2D, cudaReadModeElementType> sourceTex(false, cudaFilterModePoint, cudaAddressModeClamp);
+-
+     template <typename DstType>
+-    __global__ void MHCdemosaic(PtrStepSz<DstType> dst, const int2 sourceOffset, const int2 firstRed)
++    __global__ void MHCdemosaic(PtrStepSz<DstType> dst, const int2 sourceOffset, const int2 firstRed, cudaTextureObject_t texSource)
+     {
+         const float   kAx = -1.0f / 8.0f,     kAy = -1.5f / 8.0f,     kAz =  0.5f / 8.0f    /*kAw = -1.0f / 8.0f*/;
+         const float   kBx =  2.0f / 8.0f,   /*kBy =  0.0f / 8.0f,*/ /*kBz =  0.0f / 8.0f,*/   kBw =  4.0f / 8.0f  ;
+@@ -423,25 +421,25 @@
+         yCoord.z = center.y + 1;
+         yCoord.w = center.y + 2;
+ 
+-        float C = tex2D(sourceTex, center.x, center.y); // ( 0, 0)
++        float C = tex2D<uchar>(texSource, center.x, center.y); // ( 0, 0)
+ 
+         float4 Dvec;
+-        Dvec.x = tex2D(sourceTex, xCoord.y, yCoord.y); // (-1,-1)
+-        Dvec.y = tex2D(sourceTex, xCoord.y, yCoord.z); // (-1, 1)
+-        Dvec.z = tex2D(sourceTex, xCoord.z, yCoord.y); // ( 1,-1)
+-        Dvec.w = tex2D(sourceTex, xCoord.z, yCoord.z); // ( 1, 1)
++        Dvec.x = tex2D<uchar>(texSource, xCoord.y, yCoord.y); // (-1,-1)
++        Dvec.y = tex2D<uchar>(texSource, xCoord.y, yCoord.z); // (-1, 1)
++        Dvec.z = tex2D<uchar>(texSource, xCoord.z, yCoord.y); // ( 1,-1)
++        Dvec.w = tex2D<uchar>(texSource, xCoord.z, yCoord.z); // ( 1, 1)
+ 
+         float4 value;
+-        value.x = tex2D(sourceTex, center.x, yCoord.x); // ( 0,-2) A0
+-        value.y = tex2D(sourceTex, center.x, yCoord.y); // ( 0,-1) B0
+-        value.z = tex2D(sourceTex, xCoord.x, center.y); // (-2, 0) E0
+-        value.w = tex2D(sourceTex, xCoord.y, center.y); // (-1, 0) F0
++        value.x = tex2D<uchar>(texSource, center.x, yCoord.x); // ( 0,-2) A0
++        value.y = tex2D<uchar>(texSource, center.x, yCoord.y); // ( 0,-1) B0
++        value.z = tex2D<uchar>(texSource, xCoord.x, center.y); // (-2, 0) E0
++        value.w = tex2D<uchar>(texSource, xCoord.y, center.y); // (-1, 0) F0
+ 
+         // (A0 + A1), (B0 + B1), (E0 + E1), (F0 + F1)
+-        value.x += tex2D(sourceTex, center.x, yCoord.w); // ( 0, 2) A1
+-        value.y += tex2D(sourceTex, center.x, yCoord.z); // ( 0, 1) B1
+-        value.z += tex2D(sourceTex, xCoord.w, center.y); // ( 2, 0) E1
+-        value.w += tex2D(sourceTex, xCoord.z, center.y); // ( 1, 0) F1
++        value.x += tex2D<uchar>(texSource, center.x, yCoord.w); // ( 0, 2) A1
++        value.y += tex2D<uchar>(texSource, center.x, yCoord.z); // ( 0, 1) B1
++        value.z += tex2D<uchar>(texSource, xCoord.w, center.y); // ( 2, 0) E1
++        value.w += tex2D<uchar>(texSource, xCoord.z, center.y); // ( 1, 0) F1
+ 
+         float4 PATTERN;
+         PATTERN.x = kCx * C;
+@@ -527,13 +525,37 @@
+         const dim3 block(32, 8);
+         const dim3 grid(divUp(src.cols, block.x), divUp(src.rows, block.y));
+ 
+-        bindTexture(&sourceTex, src);
++        cudaTextureObject_t texSource = 0;
++        {
++            cudaResourceDesc texRes;
++            memset(&texRes, 0, sizeof(texRes));
++            texRes.resType = cudaResourceTypePitch2D;
++            texRes.res.pitch2D.devPtr = src.ptr();
++            texRes.res.pitch2D.height = src.rows;
++            texRes.res.pitch2D.width = src.cols;
++            texRes.res.pitch2D.pitchInBytes = src.step;
++            texRes.res.pitch2D.desc = cudaCreateChannelDesc<uchar>();
++
++            cudaTextureDesc texDescr;
++            memset(&texDescr, 0, sizeof(texDescr));
++            texDescr.filterMode = cudaFilterModePoint;
++            texDescr.addressMode[0] = cudaAddressModeClamp;
++            texDescr.addressMode[1] = cudaAddressModeClamp;
++            texDescr.addressMode[2] = cudaAddressModeClamp;
++            texDescr.readMode = cudaReadModeElementType;
++
++            cudaSafeCall( cudaCreateTextureObject(&texSource, &texRes, &texDescr, 0) );
++        }
+ 
+-        MHCdemosaic<dst_t><<<grid, block, 0, stream>>>((PtrStepSz<dst_t>)dst, sourceOffset, firstRed);
++        MHCdemosaic<dst_t><<<grid, block, 0, stream>>>((PtrStepSz<dst_t>)dst, sourceOffset, firstRed, texSource);
+         cudaSafeCall( cudaGetLastError() );
+ 
+         if (stream == 0)
+             cudaSafeCall( cudaDeviceSynchronize() );
++        else
++            cudaSafeCall( cudaStreamSynchronize(stream) );
++
++        cudaSafeCall( cudaDestroyTextureObject(texSource) );
+     }
+ 
+     template void MHCdemosaic<1>(PtrStepSzb src, int2 sourceOffset, PtrStepSzb dst, int2 firstRed, cudaStream_t stream);
+diff -ruN orig_check/opencv_contrib-4.6.0/modules/cudaimgproc/src/cuda/mean_shift.cu opencv_contrib-4.6.0/modules/cudaimgproc/src/cuda/mean_shift.cu
+--- a/modules/cudaimgproc/src/cuda/mean_shift.cu	2022-06-05 18:13:46.000000000 +0300
++++ b/modules/cudaimgproc/src/cuda/mean_shift.cu	2026-11-28 20:58:52.953047380 +0200
+@@ -52,14 +52,13 @@
+ {
+     namespace imgproc
+     {
+-        texture<uchar4, 2> tex_meanshift;
+-
+         __device__ short2 do_mean_shift(int x0, int y0, unsigned char* out,
+                                         size_t out_step, int cols, int rows,
+-                                        int sp, int sr, int maxIter, float eps)
++                                        int sp, int sr, int maxIter, float eps,
++                                        cudaTextureObject_t tex_meanshift)
+         {
+             int isr2 = sr*sr;
+-            uchar4 c = tex2D(tex_meanshift, x0, y0 );
++            uchar4 c = tex2D<uchar4>(tex_meanshift, x0, y0 );
+ 
+             // iterate meanshift procedure
+             for( int iter = 0; iter < maxIter; iter++ )
+@@ -79,7 +78,7 @@
+                     int rowCount = 0;
+                     for( int x = minx; x <= maxx; x++ )
+                     {
+-                        uchar4 t = tex2D( tex_meanshift, x, y );
++                        uchar4 t = tex2D<uchar4>( tex_meanshift, x, y );
+ 
+                         int norm2 = (t.x - c.x) * (t.x - c.x) + (t.y - c.y) * (t.y - c.y) + (t.z - c.z) * (t.z - c.z);
+                         if( norm2 <= isr2 )
+@@ -119,13 +118,13 @@
+             return make_short2((short)x0, (short)y0);
+         }
+ 
+-        __global__ void meanshift_kernel(unsigned char* out, size_t out_step, int cols, int rows, int sp, int sr, int maxIter, float eps )
++        __global__ void meanshift_kernel(unsigned char* out, size_t out_step, int cols, int rows, int sp, int sr, int maxIter, float eps, cudaTextureObject_t tex_meanshift )
+         {
+             int x0 = blockIdx.x * blockDim.x + threadIdx.x;
+             int y0 = blockIdx.y * blockDim.y + threadIdx.y;
+ 
+             if( x0 < cols && y0 < rows )
+-                do_mean_shift(x0, y0, out, out_step, cols, rows, sp, sr, maxIter, eps);
++                do_mean_shift(x0, y0, out, out_step, cols, rows, sp, sr, maxIter, eps, tex_meanshift);
+         }
+ 
+         void meanShiftFiltering_gpu(const PtrStepSzb& src, PtrStepSzb dst, int sp, int sr, int maxIter, float eps, cudaStream_t stream)
+@@ -135,20 +134,44 @@
+             grid.x = divUp(src.cols, threads.x);
+             grid.y = divUp(src.rows, threads.y);
+ 
+-            cudaChannelFormatDesc desc = cudaCreateChannelDesc<uchar4>();
+-            cudaSafeCall( cudaBindTexture2D( 0, tex_meanshift, src.data, desc, src.cols, src.rows, src.step ) );
++            cudaTextureObject_t tex = 0;
++            {
++                cudaResourceDesc texRes;
++                memset(&texRes, 0, sizeof(texRes));
++                texRes.resType = cudaResourceTypePitch2D;
++                texRes.res.pitch2D.devPtr = src.data;
++                texRes.res.pitch2D.height = src.rows;
++                texRes.res.pitch2D.width = src.cols;
++                texRes.res.pitch2D.pitchInBytes = src.step;
++                texRes.res.pitch2D.desc = cudaCreateChannelDesc<uchar4>();
++
++                cudaTextureDesc texDescr;
++                memset(&texDescr, 0, sizeof(texDescr));
++                texDescr.filterMode = cudaFilterModePoint;
++                texDescr.addressMode[0] = cudaAddressModeClamp;
++                texDescr.addressMode[1] = cudaAddressModeClamp;
++                texDescr.addressMode[2] = cudaAddressModeClamp;
++                texDescr.readMode = cudaReadModeElementType;
+ 
+-            meanshift_kernel<<< grid, threads, 0, stream >>>( dst.data, dst.step, dst.cols, dst.rows, sp, sr, maxIter, eps );
++                cudaSafeCall( cudaCreateTextureObject(&tex, &texRes, &texDescr, 0) );
++            }
++
++            meanshift_kernel<<< grid, threads, 0, stream >>>( dst.data, dst.step, dst.cols, dst.rows, sp, sr, maxIter, eps, tex );
+             cudaSafeCall( cudaGetLastError() );
+ 
+             if (stream == 0)
+                 cudaSafeCall( cudaDeviceSynchronize() );
++            else
++                cudaSafeCall( cudaStreamSynchronize(stream) );
++
++            cudaSafeCall( cudaDestroyTextureObject(tex) );
+         }
+ 
+         __global__ void meanshiftproc_kernel(unsigned char* outr, size_t outrstep,
+                                              unsigned char* outsp, size_t outspstep,
+                                              int cols, int rows,
+-                                             int sp, int sr, int maxIter, float eps)
++                                             int sp, int sr, int maxIter, float eps,
++                                             cudaTextureObject_t tex_meanshift)
+         {
+             int x0 = blockIdx.x * blockDim.x + threadIdx.x;
+             int y0 = blockIdx.y * blockDim.y + threadIdx.y;
+@@ -156,7 +179,7 @@
+             if( x0 < cols && y0 < rows )
+             {
+                 int basesp = (blockIdx.y * blockDim.y + threadIdx.y) * outspstep + (blockIdx.x * blockDim.x + threadIdx.x) * 2 * sizeof(short);
+-                *(short2*)(outsp + basesp) = do_mean_shift(x0, y0, outr, outrstep, cols, rows, sp, sr, maxIter, eps);
++                *(short2*)(outsp + basesp) = do_mean_shift(x0, y0, outr, outrstep, cols, rows, sp, sr, maxIter, eps, tex_meanshift);
+             }
+         }
+ 
+@@ -167,14 +190,37 @@
+             grid.x = divUp(src.cols, threads.x);
+             grid.y = divUp(src.rows, threads.y);
+ 
+-            cudaChannelFormatDesc desc = cudaCreateChannelDesc<uchar4>();
+-            cudaSafeCall( cudaBindTexture2D( 0, tex_meanshift, src.data, desc, src.cols, src.rows, src.step ) );
++            cudaTextureObject_t tex = 0;
++            {
++                cudaResourceDesc texRes;
++                memset(&texRes, 0, sizeof(texRes));
++                texRes.resType = cudaResourceTypePitch2D;
++                texRes.res.pitch2D.devPtr = src.data;
++                texRes.res.pitch2D.height = src.rows;
++                texRes.res.pitch2D.width = src.cols;
++                texRes.res.pitch2D.pitchInBytes = src.step;
++                texRes.res.pitch2D.desc = cudaCreateChannelDesc<uchar4>();
++
++                cudaTextureDesc texDescr;
++                memset(&texDescr, 0, sizeof(texDescr));
++                texDescr.filterMode = cudaFilterModePoint;
++                texDescr.addressMode[0] = cudaAddressModeClamp;
++                texDescr.addressMode[1] = cudaAddressModeClamp;
++                texDescr.addressMode[2] = cudaAddressModeClamp;
++                texDescr.readMode = cudaReadModeElementType;
++
++                cudaSafeCall( cudaCreateTextureObject(&tex, &texRes, &texDescr, 0) );
++            }
+ 
+-            meanshiftproc_kernel<<< grid, threads, 0, stream >>>( dstr.data, dstr.step, dstsp.data, dstsp.step, dstr.cols, dstr.rows, sp, sr, maxIter, eps );
++            meanshiftproc_kernel<<< grid, threads, 0, stream >>>( dstr.data, dstr.step, dstsp.data, dstsp.step, dstr.cols, dstr.rows, sp, sr, maxIter, eps, tex );
+             cudaSafeCall( cudaGetLastError() );
+ 
+             if (stream == 0)
+                 cudaSafeCall( cudaDeviceSynchronize() );
++            else
++                cudaSafeCall( cudaStreamSynchronize(stream) );
++
++            cudaSafeCall( cudaDestroyTextureObject(tex) );
+         }
+     }
+ }}}
+diff -ruN orig_check/opencv_contrib-4.6.0/modules/cudaoptflow/src/cuda/pyrlk.cu opencv_contrib-4.6.0/modules/cudaoptflow/src/cuda/pyrlk.cu
+--- a/modules/cudaoptflow/src/cuda/pyrlk.cu	2022-06-05 18:13:46.000000000 +0300
++++ b/modules/cudaoptflow/src/cuda/pyrlk.cu	2026-11-28 23:38:29.719152440 +0200
+@@ -64,25 +64,24 @@
+     __constant__ int c_halfWin_y;
+     __constant__ int c_iters;
+ 
+-    texture<uchar, cudaTextureType2D, cudaReadModeNormalizedFloat> tex_I8U(false, cudaFilterModeLinear, cudaAddressModeClamp);
+-    texture<uchar4, cudaTextureType2D, cudaReadModeNormalizedFloat> tex_I8UC4(false, cudaFilterModeLinear, cudaAddressModeClamp);
++    __device__ cudaTextureObject_t tex_I8U;
++    __device__ cudaTextureObject_t tex_I8UC4;
+ 
+-    texture<ushort4, cudaTextureType2D, cudaReadModeNormalizedFloat> tex_I16UC4(false, cudaFilterModeLinear, cudaAddressModeClamp);
++    __device__ cudaTextureObject_t tex_I16UC4;
+ 
+ 
+-    texture<float, cudaTextureType2D, cudaReadModeElementType> tex_If(false, cudaFilterModeLinear, cudaAddressModeClamp);
+-    texture<float4, cudaTextureType2D, cudaReadModeElementType> tex_If4(false, cudaFilterModeLinear, cudaAddressModeClamp);
++    __device__ cudaTextureObject_t tex_If;
++    __device__ cudaTextureObject_t tex_If4;
+ 
+-    texture<uchar, cudaTextureType2D, cudaReadModeElementType> tex_Ib(false, cudaFilterModePoint, cudaAddressModeClamp);
+ 
+-    texture<uchar, cudaTextureType2D, cudaReadModeNormalizedFloat> tex_J8U(false, cudaFilterModeLinear, cudaAddressModeClamp);
+-    texture<uchar4, cudaTextureType2D, cudaReadModeNormalizedFloat> tex_J8UC4(false, cudaFilterModeLinear, cudaAddressModeClamp);
++    __device__ cudaTextureObject_t tex_J8U;
++    __device__ cudaTextureObject_t tex_J8UC4;
+ 
+-    texture<ushort4, cudaTextureType2D, cudaReadModeNormalizedFloat> tex_J16UC4(false, cudaFilterModeLinear, cudaAddressModeClamp);
++    __device__ cudaTextureObject_t tex_J16UC4;
+ 
+ 
+-    texture<float, cudaTextureType2D, cudaReadModeElementType> tex_Jf(false, cudaFilterModeLinear, cudaAddressModeClamp);
+-    texture<float4, cudaTextureType2D, cudaReadModeElementType> tex_Jf4(false, cudaFilterModeLinear, cudaAddressModeClamp);
++    __device__ cudaTextureObject_t tex_Jf;
++    __device__ cudaTextureObject_t tex_Jf4;
+ 
+ 
+     template <int cn, typename T> struct Tex_I
+@@ -91,17 +90,45 @@
+         {
+             CV_UNUSED(I);
+         }
++        static __host__ __forceinline__ void unbindTexture_() {}
+     };
+ 
+     template <> struct Tex_I<1, uchar>
+     {
+         static __device__ __forceinline__ float read(float x, float y)
+         {
+-            return tex2D(tex_I8U, x, y);
++            return tex2D<float>(tex_I8U, x, y);
+         }
+         static __host__ __forceinline__ void bindTexture_(PtrStepSz<uchar>& I)
+         {
+-            bindTexture(&tex_I8U, I);
++            cudaResourceDesc texRes;
++            memset(&texRes, 0, sizeof(texRes));
++            texRes.resType = cudaResourceTypePitch2D;
++            texRes.res.pitch2D.devPtr = I.ptr();
++            texRes.res.pitch2D.height = I.rows;
++            texRes.res.pitch2D.width = I.cols;
++            texRes.res.pitch2D.pitchInBytes = I.step;
++            texRes.res.pitch2D.desc = cudaCreateChannelDesc<uchar>();
++
++            cudaTextureDesc texDescr;
++            memset(&texDescr, 0, sizeof(texDescr));
++            texDescr.filterMode = cudaFilterModeLinear;
++            texDescr.addressMode[0] = cudaAddressModeClamp;
++            texDescr.addressMode[1] = cudaAddressModeClamp;
++            texDescr.addressMode[2] = cudaAddressModeClamp;
++            texDescr.readMode = cudaReadModeNormalizedFloat;
++
++            cudaTextureObject_t texObj;
++
++            cudaSafeCall( cudaCreateTextureObject(&texObj, &texRes, &texDescr, 0) );
++
++            cudaSafeCall( cudaMemcpyToSymbol(tex_I8U, &texObj, sizeof(texObj)) );
++        }
++        static __host__ __forceinline__ void unbindTexture_()
++        {
++            cudaTextureObject_t texObj;
++            cudaSafeCall( cudaMemcpyFromSymbol(&texObj, tex_I8U, sizeof(texObj)) );
++            cudaSafeCall( cudaDestroyTextureObject(texObj) );
+         }
+     };
+     template <> struct Tex_I<1, ushort>
+@@ -114,6 +141,7 @@
+         {
+             CV_UNUSED(I);
+         }
++        static __host__ __forceinline__ void unbindTexture_() {}
+     };
+     template <> struct Tex_I<1, int>
+     {
+@@ -125,16 +153,44 @@
+         {
+             CV_UNUSED(I);
+         }
++        static __host__ __forceinline__ void unbindTexture_() {}
+     };
+     template <> struct Tex_I<1, float>
+     {
+         static __device__ __forceinline__ float read(float x, float y)
+         {
+-            return tex2D(tex_If, x, y);
++            return tex2D<float>(tex_If, x, y);
+         }
+         static __host__ __forceinline__ void bindTexture_(PtrStepSz<float>& I)
+         {
+-            bindTexture(&tex_If, I);
++            cudaResourceDesc texRes;
++            memset(&texRes, 0, sizeof(texRes));
++            texRes.resType = cudaResourceTypePitch2D;
++            texRes.res.pitch2D.devPtr = I.ptr();
++            texRes.res.pitch2D.height = I.rows;
++            texRes.res.pitch2D.width = I.cols;
++            texRes.res.pitch2D.pitchInBytes = I.step;
++            texRes.res.pitch2D.desc = cudaCreateChannelDesc<float>();
++
++            cudaTextureDesc texDescr;
++            memset(&texDescr, 0, sizeof(texDescr));
++            texDescr.filterMode = cudaFilterModeLinear;
++            texDescr.addressMode[0] = cudaAddressModeClamp;
++            texDescr.addressMode[1] = cudaAddressModeClamp;
++            texDescr.addressMode[2] = cudaAddressModeClamp;
++            texDescr.readMode = cudaReadModeElementType;
++
++            cudaTextureObject_t texObj;
++
++            cudaSafeCall( cudaCreateTextureObject(&texObj, &texRes, &texDescr, 0) );
++
++            cudaSafeCall( cudaMemcpyToSymbol(tex_If, &texObj, sizeof(texObj)) );
++        }
++        static __host__ __forceinline__ void unbindTexture_()
++        {
++            cudaTextureObject_t texObj;
++            cudaSafeCall( cudaMemcpyFromSymbol(&texObj, tex_If, sizeof(texObj)) );
++            cudaSafeCall( cudaDestroyTextureObject(texObj) );
+         }
+     };
+     // ****************** 3 channel specializations ************************
+@@ -148,6 +204,7 @@
+         {
+             CV_UNUSED(I);
+         }
++        static __host__ __forceinline__ void unbindTexture_() {}
+     };
+     template <> struct Tex_I<3, ushort>
+     {
+@@ -159,6 +216,7 @@
+         {
+             CV_UNUSED(I);
+         }
++        static __host__ __forceinline__ void unbindTexture_() {}
+     };
+     template <> struct Tex_I<3, int>
+     {
+@@ -170,6 +228,7 @@
+         {
+             CV_UNUSED(I);
+         }
++        static __host__ __forceinline__ void unbindTexture_() {}
+     };
+     template <> struct Tex_I<3, float>
+     {
+@@ -181,6 +240,7 @@
+         {
+             CV_UNUSED(I);
+         }
++        static __host__ __forceinline__ void unbindTexture_() {}
+     };
+     // ****************** 4 channel specializations ************************
+ 
+@@ -188,33 +248,114 @@
+     {
+         static __device__ __forceinline__ float4 read(float x, float y)
+         {
+-            return tex2D(tex_I8UC4, x, y);
++            return tex2D<float4>(tex_I8UC4, x, y);
+         }
+         static __host__ __forceinline__ void bindTexture_(PtrStepSz<uchar4>& I)
+         {
+-            bindTexture(&tex_I8UC4, I);
++            cudaResourceDesc texRes;
++            memset(&texRes, 0, sizeof(texRes));
++            texRes.resType = cudaResourceTypePitch2D;
++            texRes.res.pitch2D.devPtr = I.ptr();
++            texRes.res.pitch2D.height = I.rows;
++            texRes.res.pitch2D.width = I.cols;
++            texRes.res.pitch2D.pitchInBytes = I.step;
++            texRes.res.pitch2D.desc = cudaCreateChannelDesc<uchar4>();
++
++            cudaTextureDesc texDescr;
++            memset(&texDescr, 0, sizeof(texDescr));
++            texDescr.filterMode = cudaFilterModeLinear;
++            texDescr.addressMode[0] = cudaAddressModeClamp;
++            texDescr.addressMode[1] = cudaAddressModeClamp;
++            texDescr.addressMode[2] = cudaAddressModeClamp;
++            texDescr.readMode = cudaReadModeNormalizedFloat;
++
++            cudaTextureObject_t texObj;
++
++            cudaSafeCall( cudaCreateTextureObject(&texObj, &texRes, &texDescr, 0) );
++
++            cudaSafeCall( cudaMemcpyToSymbol(tex_I8UC4, &texObj, sizeof(texObj)) );
++        }
++        static __host__ __forceinline__ void unbindTexture_()
++        {
++            cudaTextureObject_t texObj;
++            cudaSafeCall( cudaMemcpyFromSymbol(&texObj, tex_I8UC4, sizeof(texObj)) );
++            cudaSafeCall( cudaDestroyTextureObject(texObj) );
+         }
+     };
+     template <> struct Tex_I<4, ushort>
+     {
+         static __device__ __forceinline__ float4 read(float x, float y)
+         {
+-            return tex2D(tex_I16UC4, x, y);
++            return tex2D<float4>(tex_I16UC4, x, y);
+         }
+         static __host__ __forceinline__ void bindTexture_(PtrStepSz<ushort4>& I)
+         {
+-            bindTexture(&tex_I16UC4, I);
++            cudaResourceDesc texRes;
++            memset(&texRes, 0, sizeof(texRes));
++            texRes.resType = cudaResourceTypePitch2D;
++            texRes.res.pitch2D.devPtr = I.ptr();
++            texRes.res.pitch2D.height = I.rows;
++            texRes.res.pitch2D.width = I.cols;
++            texRes.res.pitch2D.pitchInBytes = I.step;
++            texRes.res.pitch2D.desc = cudaCreateChannelDesc<ushort4>();
++
++            cudaTextureDesc texDescr;
++            memset(&texDescr, 0, sizeof(texDescr));
++            texDescr.filterMode = cudaFilterModeLinear;
++            texDescr.addressMode[0] = cudaAddressModeClamp;
++            texDescr.addressMode[1] = cudaAddressModeClamp;
++            texDescr.addressMode[2] = cudaAddressModeClamp;
++            texDescr.readMode = cudaReadModeNormalizedFloat;
++
++            cudaTextureObject_t texObj;
++
++            cudaSafeCall( cudaCreateTextureObject(&texObj, &texRes, &texDescr, 0) );
++
++            cudaSafeCall( cudaMemcpyToSymbol(tex_I16UC4, &texObj, sizeof(texObj)) );
++        }
++        static __host__ __forceinline__ void unbindTexture_()
++        {
++            cudaTextureObject_t texObj;
++            cudaSafeCall( cudaMemcpyFromSymbol(&texObj, tex_I16UC4, sizeof(texObj)) );
++            cudaSafeCall( cudaDestroyTextureObject(texObj) );
+         }
+     };
+     template <> struct Tex_I<4, float>
+     {
+         static __device__ __forceinline__ float4 read(float x, float y)
+         {
+-            return tex2D(tex_If4, x, y);
++            return tex2D<float4>(tex_If4, x, y);
+         }
+         static __host__ __forceinline__ void bindTexture_(PtrStepSz<float4>& I)
+         {
+-            bindTexture(&tex_If4, I);
++            cudaResourceDesc texRes;
++            memset(&texRes, 0, sizeof(texRes));
++            texRes.resType = cudaResourceTypePitch2D;
++            texRes.res.pitch2D.devPtr = I.ptr();
++            texRes.res.pitch2D.height = I.rows;
++            texRes.res.pitch2D.width = I.cols;
++            texRes.res.pitch2D.pitchInBytes = I.step;
++            texRes.res.pitch2D.desc = cudaCreateChannelDesc<float4>();
++
++            cudaTextureDesc texDescr;
++            memset(&texDescr, 0, sizeof(texDescr));
++            texDescr.filterMode = cudaFilterModeLinear;
++            texDescr.addressMode[0] = cudaAddressModeClamp;
++            texDescr.addressMode[1] = cudaAddressModeClamp;
++            texDescr.addressMode[2] = cudaAddressModeClamp;
++            texDescr.readMode = cudaReadModeElementType;
++
++            cudaTextureObject_t texObj;
++
++            cudaSafeCall( cudaCreateTextureObject(&texObj, &texRes, &texDescr, 0) );
++
++            cudaSafeCall( cudaMemcpyToSymbol(tex_If4, &texObj, sizeof(texObj)) );
++        }
++        static __host__ __forceinline__ void unbindTexture_()
++        {
++            cudaTextureObject_t texObj;
++            cudaSafeCall( cudaMemcpyFromSymbol(&texObj, tex_If4, sizeof(texObj)) );
++            cudaSafeCall( cudaDestroyTextureObject(texObj) );
+         }
+     };
+     // ************* J  ***************
+@@ -224,27 +365,82 @@
+         {
+             CV_UNUSED(J);
+         }
++        static __host__ __forceinline__ void unbindTexture_() {}
+     };
+     template <> struct Tex_J<1, uchar>
+     {
+         static __device__ __forceinline__ float read(float x, float y)
+         {
+-            return tex2D(tex_J8U, x, y);
++            return tex2D<float>(tex_J8U, x, y);
+         }
+         static __host__ __forceinline__ void bindTexture_(PtrStepSz<uchar>& J)
+         {
+-            bindTexture(&tex_J8U, J);
++            cudaResourceDesc texRes;
++            memset(&texRes, 0, sizeof(texRes));
++            texRes.resType = cudaResourceTypePitch2D;
++            texRes.res.pitch2D.devPtr = J.ptr();
++            texRes.res.pitch2D.height = J.rows;
++            texRes.res.pitch2D.width = J.cols;
++            texRes.res.pitch2D.pitchInBytes = J.step;
++            texRes.res.pitch2D.desc = cudaCreateChannelDesc<uchar>();
++
++            cudaTextureDesc texDescr;
++            memset(&texDescr, 0, sizeof(texDescr));
++            texDescr.filterMode = cudaFilterModeLinear;
++            texDescr.addressMode[0] = cudaAddressModeClamp;
++            texDescr.addressMode[1] = cudaAddressModeClamp;
++            texDescr.addressMode[2] = cudaAddressModeClamp;
++            texDescr.readMode = cudaReadModeNormalizedFloat;
++
++            cudaTextureObject_t texObj;
++
++            cudaSafeCall( cudaCreateTextureObject(&texObj, &texRes, &texDescr, 0) );
++
++            cudaSafeCall( cudaMemcpyToSymbol(tex_J8U, &texObj, sizeof(texObj)) );
++        }
++        static __host__ __forceinline__ void unbindTexture_()
++        {
++            cudaTextureObject_t texObj;
++            cudaSafeCall( cudaMemcpyFromSymbol(&texObj, tex_J8U, sizeof(texObj)) );
++            cudaSafeCall( cudaDestroyTextureObject(texObj) );
+         }
+     };
+     template <> struct Tex_J<1, float>
+     {
+         static __device__ __forceinline__ float read(float x, float y)
+         {
+-            return tex2D(tex_Jf, x, y);
++            return tex2D<float>(tex_Jf, x, y);
+         }
+         static __host__ __forceinline__ void bindTexture_(PtrStepSz<float>& J)
+         {
+-            bindTexture(&tex_Jf, J);
++            cudaResourceDesc texRes;
++            memset(&texRes, 0, sizeof(texRes));
++            texRes.resType = cudaResourceTypePitch2D;
++            texRes.res.pitch2D.devPtr = J.ptr();
++            texRes.res.pitch2D.height = J.rows;
++            texRes.res.pitch2D.width = J.cols;
++            texRes.res.pitch2D.pitchInBytes = J.step;
++            texRes.res.pitch2D.desc = cudaCreateChannelDesc<float>();
++
++            cudaTextureDesc texDescr;
++            memset(&texDescr, 0, sizeof(texDescr));
++            texDescr.filterMode = cudaFilterModeLinear;
++            texDescr.addressMode[0] = cudaAddressModeClamp;
++            texDescr.addressMode[1] = cudaAddressModeClamp;
++            texDescr.addressMode[2] = cudaAddressModeClamp;
++            texDescr.readMode = cudaReadModeElementType;
++
++            cudaTextureObject_t texObj;
++
++            cudaSafeCall( cudaCreateTextureObject(&texObj, &texRes, &texDescr, 0) );
++
++            cudaSafeCall( cudaMemcpyToSymbol(tex_Jf, &texObj, sizeof(texObj)) );
++        }
++        static __host__ __forceinline__ void unbindTexture_()
++        {
++            cudaTextureObject_t texObj;
++            cudaSafeCall( cudaMemcpyFromSymbol(&texObj, tex_Jf, sizeof(texObj)) );
++            cudaSafeCall( cudaDestroyTextureObject(texObj) );
+         }
+     };
+     // ************* 4 channel specializations ***************
+@@ -252,33 +448,114 @@
+     {
+         static __device__ __forceinline__ float4 read(float x, float y)
+         {
+-            return tex2D(tex_J8UC4, x, y);
++            return tex2D<float4>(tex_J8UC4, x, y);
+         }
+         static __host__ __forceinline__ void bindTexture_(PtrStepSz<uchar4>& J)
+         {
+-            bindTexture(&tex_J8UC4, J);
++            cudaResourceDesc texRes;
++            memset(&texRes, 0, sizeof(texRes));
++            texRes.resType = cudaResourceTypePitch2D;
++            texRes.res.pitch2D.devPtr = J.ptr();
++            texRes.res.pitch2D.height = J.rows;
++            texRes.res.pitch2D.width = J.cols;
++            texRes.res.pitch2D.pitchInBytes = J.step;
++            texRes.res.pitch2D.desc = cudaCreateChannelDesc<uchar4>();
++
++            cudaTextureDesc texDescr;
++            memset(&texDescr, 0, sizeof(texDescr));
++            texDescr.filterMode = cudaFilterModeLinear;
++            texDescr.addressMode[0] = cudaAddressModeClamp;
++            texDescr.addressMode[1] = cudaAddressModeClamp;
++            texDescr.addressMode[2] = cudaAddressModeClamp;
++            texDescr.readMode = cudaReadModeNormalizedFloat;
++
++            cudaTextureObject_t texObj;
++
++            cudaSafeCall( cudaCreateTextureObject(&texObj, &texRes, &texDescr, 0) );
++
++            cudaSafeCall( cudaMemcpyToSymbol(tex_J8UC4, &texObj, sizeof(texObj)) );
++        }
++        static __host__ __forceinline__ void unbindTexture_()
++        {
++            cudaTextureObject_t texObj;
++            cudaSafeCall( cudaMemcpyFromSymbol(&texObj, tex_J8UC4, sizeof(texObj)) );
++            cudaSafeCall( cudaDestroyTextureObject(texObj) );
+         }
+     };
+     template <> struct Tex_J<4, ushort>
+     {
+         static __device__ __forceinline__ float4 read(float x, float y)
+         {
+-            return tex2D(tex_J16UC4, x, y);
++            return tex2D<float4>(tex_J16UC4, x, y);
+         }
+         static __host__ __forceinline__ void bindTexture_(PtrStepSz<ushort4>& J)
+         {
+-            bindTexture(&tex_J16UC4, J);
++            cudaResourceDesc texRes;
++            memset(&texRes, 0, sizeof(texRes));
++            texRes.resType = cudaResourceTypePitch2D;
++            texRes.res.pitch2D.devPtr = J.ptr();
++            texRes.res.pitch2D.height = J.rows;
++            texRes.res.pitch2D.width = J.cols;
++            texRes.res.pitch2D.pitchInBytes = J.step;
++            texRes.res.pitch2D.desc = cudaCreateChannelDesc<ushort4>();
++
++            cudaTextureDesc texDescr;
++            memset(&texDescr, 0, sizeof(texDescr));
++            texDescr.filterMode = cudaFilterModeLinear;
++            texDescr.addressMode[0] = cudaAddressModeClamp;
++            texDescr.addressMode[1] = cudaAddressModeClamp;
++            texDescr.addressMode[2] = cudaAddressModeClamp;
++            texDescr.readMode = cudaReadModeNormalizedFloat;
++
++            cudaTextureObject_t texObj;
++
++            cudaSafeCall( cudaCreateTextureObject(&texObj, &texRes, &texDescr, 0) );
++
++            cudaSafeCall( cudaMemcpyToSymbol(tex_J16UC4, &texObj, sizeof(texObj)) );
++        }
++        static __host__ __forceinline__ void unbindTexture_()
++        {
++            cudaTextureObject_t texObj;
++            cudaSafeCall( cudaMemcpyFromSymbol(&texObj, tex_J16UC4, sizeof(texObj)) );
++            cudaSafeCall( cudaDestroyTextureObject(texObj) );
+         }
+     };
+     template <> struct Tex_J<4, float>
+     {
+         static __device__ __forceinline__ float4 read(float x, float y)
+         {
+-            return tex2D(tex_Jf4, x, y);
++            return tex2D<float4>(tex_Jf4, x, y);
+         }
+         static __host__ __forceinline__ void bindTexture_(PtrStepSz<float4>& J)
+         {
+-            bindTexture(&tex_Jf4, J);
++            cudaResourceDesc texRes;
++            memset(&texRes, 0, sizeof(texRes));
++            texRes.resType = cudaResourceTypePitch2D;
++            texRes.res.pitch2D.devPtr = J.ptr();
++            texRes.res.pitch2D.height = J.rows;
++            texRes.res.pitch2D.width = J.cols;
++            texRes.res.pitch2D.pitchInBytes = J.step;
++            texRes.res.pitch2D.desc = cudaCreateChannelDesc<float4>();
++
++            cudaTextureDesc texDescr;
++            memset(&texDescr, 0, sizeof(texDescr));
++            texDescr.filterMode = cudaFilterModeLinear;
++            texDescr.addressMode[0] = cudaAddressModeClamp;
++            texDescr.addressMode[1] = cudaAddressModeClamp;
++            texDescr.addressMode[2] = cudaAddressModeClamp;
++            texDescr.readMode = cudaReadModeElementType;
++
++            cudaTextureObject_t texObj;
++
++            cudaSafeCall( cudaCreateTextureObject(&texObj, &texRes, &texDescr, 0) );
++
++            cudaSafeCall( cudaMemcpyToSymbol(tex_Jf4, &texObj, sizeof(texObj)) );
++        }
++        static __host__ __forceinline__ void unbindTexture_()
++        {
++            cudaTextureObject_t texObj;
++            cudaSafeCall( cudaMemcpyFromSymbol(&texObj, tex_Jf4, sizeof(texObj)) );
++            cudaSafeCall( cudaDestroyTextureObject(texObj) );
+         }
+     };
+ 
+@@ -925,15 +1202,15 @@
+                 float x = xBase - c_halfWin_x + j + 0.5f;
+                 float y = yBase - c_halfWin_y + i + 0.5f;
+ 
+-                I_patch[i * patchWidth + j] = tex2D(tex_If, x, y);
++                I_patch[i * patchWidth + j] = tex2D<float>(tex_If, x, y);
+ 
+                 // Scharr Deriv
+ 
+-                dIdx_patch[i * patchWidth + j] = 3 * tex2D(tex_If, x+1, y-1) + 10 * tex2D(tex_If, x+1, y) + 3 * tex2D(tex_If, x+1, y+1) -
+-                                                (3 * tex2D(tex_If, x-1, y-1) + 10 * tex2D(tex_If, x-1, y) + 3 * tex2D(tex_If, x-1, y+1));
++                dIdx_patch[i * patchWidth + j] = 3 * tex2D<float>(tex_If, x+1, y-1) + 10 * tex2D<float>(tex_If, x+1, y) + 3 * tex2D<float>(tex_If, x+1, y+1) -
++                                                (3 * tex2D<float>(tex_If, x-1, y-1) + 10 * tex2D<float>(tex_If, x-1, y) + 3 * tex2D<float>(tex_If, x-1, y+1));
+ 
+-                dIdy_patch[i * patchWidth + j] = 3 * tex2D(tex_If, x-1, y+1) + 10 * tex2D(tex_If, x, y+1) + 3 * tex2D(tex_If, x+1, y+1) -
+-                                                (3 * tex2D(tex_If, x-1, y-1) + 10 * tex2D(tex_If, x, y-1) + 3 * tex2D(tex_If, x+1, y-1));
++                dIdy_patch[i * patchWidth + j] = 3 * tex2D<float>(tex_If, x-1, y+1) + 10 * tex2D<float>(tex_If, x, y+1) + 3 * tex2D<float>(tex_If, x+1, y+1) -
++                                                (3 * tex2D<float>(tex_If, x-1, y-1) + 10 * tex2D<float>(tex_If, x, y-1) + 3 * tex2D<float>(tex_If, x+1, y-1));
+             }
+         }
+ 
+@@ -1004,7 +1281,7 @@
+                 for (int j = 0; j < c_winSize_x; ++j)
+                 {
+                     int I = I_patch[(threadIdx.y + i) * patchWidth + threadIdx.x + j];
+-                    int J = tex2D(tex_Jf, nextPt.x - c_halfWin_x + j + 0.5f, nextPt.y - c_halfWin_y + i + 0.5f);
++                    int J = tex2D<float>(tex_Jf, nextPt.x - c_halfWin_x + j + 0.5f, nextPt.y - c_halfWin_y + i + 0.5f);
+ 
+                     int diff = (J - I) * 32;
+ 
+@@ -1040,7 +1317,7 @@
+                 for (int j = 0; j < c_winSize_x; ++j)
+                 {
+                     int I = I_patch[(threadIdx.y + i) * patchWidth + threadIdx.x + j];
+-                    int J = tex2D(tex_Jf, nextPt.x - c_halfWin_x + j + 0.5f, nextPt.y - c_halfWin_y + i + 0.5f);
++                    int J = tex2D<float>(tex_Jf, nextPt.x - c_halfWin_x + j + 0.5f, nextPt.y - c_halfWin_y + i + 0.5f);
+ 
+                     errval += ::abs(J - I);
+                 }
+@@ -1114,6 +1391,12 @@
+ 
+             funcs[patch.y - 1][patch.x - 1](I, J, I.rows, I.cols, prevPts, nextPts, status, err, ptcount,
+                 level, block, stream);
++
++            if (stream != 0)
++                cudaSafeCall( cudaStreamSynchronize(stream) );
++
++            Tex_I<cn, T>::unbindTexture_();
++            Tex_J<cn, T>::unbindTexture_();
+         }
+         static void dense(PtrStepSz<T> I, PtrStepSz<T> J, PtrStepSzf u, PtrStepSzf v, PtrStepSzf prevU, PtrStepSzf prevV, PtrStepSzf err, int2 winSize, cudaStream_t stream)
+         {
+@@ -1140,6 +1423,11 @@
+ 
+             if (stream == 0)
+                 cudaSafeCall(cudaDeviceSynchronize());
++            else
++                cudaSafeCall(cudaStreamSynchronize(stream));
++
++            Tex_I<1, T>::unbindTexture_();
++            Tex_J<1, T>::unbindTexture_();
+         }
+     };
+ 
+diff -ruN orig_check/opencv_contrib-4.6.0/modules/cudaoptflow/src/cuda/tvl1flow.cu opencv_contrib-4.6.0/modules/cudaoptflow/src/cuda/tvl1flow.cu
+--- a/modules/cudaoptflow/src/cuda/tvl1flow.cu	2022-06-05 18:13:46.000000000 +0300
++++ b/modules/cudaoptflow/src/cuda/tvl1flow.cu	2026-11-28 21:07:03.533556284 +0200
+@@ -111,25 +111,6 @@
+         __device__ __forceinline__ virtual float I1y(float x, float y) const = 0;
+     };
+ 
+-    texture<float, cudaTextureType2D, cudaReadModeElementType> tex_I1 (false, cudaFilterModePoint, cudaAddressModeClamp);
+-    texture<float, cudaTextureType2D, cudaReadModeElementType> tex_I1x(false, cudaFilterModePoint, cudaAddressModeClamp);
+-    texture<float, cudaTextureType2D, cudaReadModeElementType> tex_I1y(false, cudaFilterModePoint, cudaAddressModeClamp);
+-    struct SrcTexRef : SrcTex
+-    {
+-        __device__ __forceinline__ float I1(float x, float y) const CV_OVERRIDE
+-        {
+-            return tex2D(tex_I1, x, y);
+-        }
+-        __device__ __forceinline__ float I1x(float x, float y) const CV_OVERRIDE
+-        {
+-            return tex2D(tex_I1x, x, y);
+-        }
+-        __device__ __forceinline__ float I1y(float x, float y) const CV_OVERRIDE
+-        {
+-            return tex2D(tex_I1y, x, y);
+-        }
+-    };
+-
+     struct SrcTexObj : SrcTex
+     {
+         __host__ SrcTexObj(cudaTextureObject_t tex_obj_I1_, cudaTextureObject_t tex_obj_I1x_, cudaTextureObject_t tex_obj_I1y_)
+@@ -227,46 +208,29 @@
+         const dim3 block(32, 8);
+         const dim3 grid(divUp(I0.cols, block.x), divUp(I0.rows, block.y));
+ 
+-        bool cc30 = deviceSupports(FEATURE_SET_COMPUTE_30);
++        cudaTextureDesc texDesc;
++        memset(&texDesc, 0, sizeof(texDesc));
++        texDesc.addressMode[0] = cudaAddressModeClamp;
++        texDesc.addressMode[1] = cudaAddressModeClamp;
++        texDesc.addressMode[2] = cudaAddressModeClamp;
++
++        cudaTextureObject_t texObj_I1 = 0, texObj_I1x = 0, texObj_I1y = 0;
++
++        createTextureObjectPitch2D(&texObj_I1, I1, texDesc);
++        createTextureObjectPitch2D(&texObj_I1x, I1x, texDesc);
++        createTextureObjectPitch2D(&texObj_I1y, I1y, texDesc);
+ 
+-        if (cc30)
+-        {
+-            cudaTextureDesc texDesc;
+-            memset(&texDesc, 0, sizeof(texDesc));
+-            texDesc.addressMode[0] = cudaAddressModeClamp;
+-            texDesc.addressMode[1] = cudaAddressModeClamp;
+-            texDesc.addressMode[2] = cudaAddressModeClamp;
+-
+-            cudaTextureObject_t texObj_I1 = 0, texObj_I1x = 0, texObj_I1y = 0;
+-
+-            createTextureObjectPitch2D(&texObj_I1, I1, texDesc);
+-            createTextureObjectPitch2D(&texObj_I1x, I1x, texDesc);
+-            createTextureObjectPitch2D(&texObj_I1y, I1y, texDesc);
+-
+-            warpBackwardKernel << <grid, block, 0, stream >> > (I0, SrcTexObj(texObj_I1, texObj_I1x, texObj_I1y), u1, u2, I1w, I1wx, I1wy, grad, rho);
+-            cudaSafeCall(cudaGetLastError());
+-
+-            if (!stream)
+-                cudaSafeCall(cudaDeviceSynchronize());
+-            else
+-                cudaSafeCall(cudaStreamSynchronize(stream));
+-
+-            cudaSafeCall(cudaDestroyTextureObject(texObj_I1));
+-            cudaSafeCall(cudaDestroyTextureObject(texObj_I1x));
+-            cudaSafeCall(cudaDestroyTextureObject(texObj_I1y));
+-        }
+-        else
+-        {
+-            bindTexture(&tex_I1, I1);
+-            bindTexture(&tex_I1x, I1x);
+-            bindTexture(&tex_I1y, I1y);
++        warpBackwardKernel << <grid, block, 0, stream >> > (I0, SrcTexObj(texObj_I1, texObj_I1x, texObj_I1y), u1, u2, I1w, I1wx, I1wy, grad, rho);
++        cudaSafeCall(cudaGetLastError());
+ 
+-            warpBackwardKernel << <grid, block, 0, stream >> > (I0, SrcTexRef(), u1, u2, I1w, I1wx, I1wy, grad, rho);
+-            cudaSafeCall(cudaGetLastError());
++        if (!stream)
++            cudaSafeCall(cudaDeviceSynchronize());
++        else
++            cudaSafeCall(cudaStreamSynchronize(stream));
+ 
+-            if (!stream)
+-                cudaSafeCall(cudaDeviceSynchronize());
+-        }
++        cudaSafeCall(cudaDestroyTextureObject(texObj_I1));
++        cudaSafeCall(cudaDestroyTextureObject(texObj_I1x));
++        cudaSafeCall(cudaDestroyTextureObject(texObj_I1y));
+     }
+ }
+ 
+diff -ruN orig_check/opencv_contrib-4.6.0/modules/cudawarping/src/cuda/remap.cu opencv_contrib-4.6.0/modules/cudawarping/src/cuda/remap.cu
+--- a/modules/cudawarping/src/cuda/remap.cu	2022-06-05 18:13:46.000000000 +0300
++++ b/modules/cudawarping/src/cuda/remap.cu	2026-11-28 21:12:37.966817092 +0200
+@@ -109,16 +109,16 @@
+         };
+ 
+         #define OPENCV_CUDA_IMPLEMENT_REMAP_TEX(type) \
+-            texture< type , cudaTextureType2D> tex_remap_ ## type (0, cudaFilterModePoint, cudaAddressModeClamp); \
+             struct tex_remap_ ## type ## _reader \
+             { \
+                 typedef type elem_type; \
+                 typedef int index_type; \
+                 int xoff, yoff; \
+-                tex_remap_ ## type ## _reader (int xoff_, int yoff_) : xoff(xoff_), yoff(yoff_) {} \
++                cudaTextureObject_t texObj; \
++                tex_remap_ ## type ## _reader (cudaTextureObject_t texObj_, int xoff_, int yoff_) : texObj(texObj_), xoff(xoff_), yoff(yoff_) {} \
+                 __device__ __forceinline__ elem_type operator ()(index_type y, index_type x) const \
+                 { \
+-                    return tex2D(tex_remap_ ## type , x + xoff, y + yoff); \
++                    return tex2D<type>(texObj, x + xoff, y + yoff); \
+                 } \
+             }; \
+             template <template <typename> class Filter, template <typename> class B> struct RemapDispatcherNonStream<Filter, B, type> \
+@@ -129,14 +129,31 @@
+                     typedef typename TypeVec<float, VecTraits< type >::cn>::vec_type work_type; \
+                     dim3 block(32, cc20 ? 8 : 4); \
+                     dim3 grid(divUp(dst.cols, block.x), divUp(dst.rows, block.y)); \
+-                    bindTexture(&tex_remap_ ## type , srcWhole); \
+-                    tex_remap_ ## type ##_reader texSrc(xoff, yoff); \
++                    cudaTextureObject_t texObj = 0; \
++                    { \
++                        cudaResourceDesc texRes; memset(&texRes, 0, sizeof(texRes)); \
++                        texRes.resType = cudaResourceTypePitch2D; \
++                        texRes.res.pitch2D.devPtr = srcWhole.ptr(); \
++                        texRes.res.pitch2D.height = srcWhole.rows; \
++                        texRes.res.pitch2D.width = srcWhole.cols; \
++                        texRes.res.pitch2D.pitchInBytes = srcWhole.step; \
++                        texRes.res.pitch2D.desc = cudaCreateChannelDesc<type>(); \
++                        cudaTextureDesc texDescr; memset(&texDescr, 0, sizeof(texDescr)); \
++                        texDescr.filterMode = cudaFilterModePoint; \
++                        texDescr.addressMode[0] = cudaAddressModeClamp; \
++                        texDescr.addressMode[1] = cudaAddressModeClamp; \
++                        texDescr.addressMode[2] = cudaAddressModeClamp; \
++                        texDescr.readMode = cudaReadModeElementType; \
++                        cudaCreateTextureObject(&texObj, &texRes, &texDescr, 0); \
++                    } \
++                    tex_remap_ ## type ##_reader texSrc(texObj, xoff, yoff); \
+                     B<work_type> brd(src.rows, src.cols, VecTraits<work_type>::make(borderValue)); \
+                     BorderReader< tex_remap_ ## type ##_reader, B<work_type> > brdSrc(texSrc, brd); \
+                     Filter< BorderReader< tex_remap_ ## type ##_reader, B<work_type> > > filter_src(brdSrc); \
+                     remap<<<grid, block>>>(filter_src, mapx, mapy, dst); \
+                     cudaSafeCall( cudaGetLastError() ); \
+                     cudaSafeCall( cudaDeviceSynchronize() ); \
++                    cudaSafeCall( cudaDestroyTextureObject(texObj) ); \
+                 } \
+             }; \
+             template <template <typename> class Filter> struct RemapDispatcherNonStream<Filter, BrdReplicate, type> \
+@@ -146,8 +163,24 @@
+                 { \
+                     dim3 block(32, 8); \
+                     dim3 grid(divUp(dst.cols, block.x), divUp(dst.rows, block.y)); \
+-                    bindTexture(&tex_remap_ ## type , srcWhole); \
+-                    tex_remap_ ## type ##_reader texSrc(xoff, yoff); \
++                    cudaTextureObject_t texObj = 0; \
++                    { \
++                        cudaResourceDesc texRes; memset(&texRes, 0, sizeof(texRes)); \
++                        texRes.resType = cudaResourceTypePitch2D; \
++                        texRes.res.pitch2D.devPtr = srcWhole.ptr(); \
++                        texRes.res.pitch2D.height = srcWhole.rows; \
++                        texRes.res.pitch2D.width = srcWhole.cols; \
++                        texRes.res.pitch2D.pitchInBytes = srcWhole.step; \
++                        texRes.res.pitch2D.desc = cudaCreateChannelDesc<type>(); \
++                        cudaTextureDesc texDescr; memset(&texDescr, 0, sizeof(texDescr)); \
++                        texDescr.filterMode = cudaFilterModePoint; \
++                        texDescr.addressMode[0] = cudaAddressModeClamp; \
++                        texDescr.addressMode[1] = cudaAddressModeClamp; \
++                        texDescr.addressMode[2] = cudaAddressModeClamp; \
++                        texDescr.readMode = cudaReadModeElementType; \
++                        cudaCreateTextureObject(&texObj, &texRes, &texDescr, 0); \
++                    } \
++                    tex_remap_ ## type ##_reader texSrc(texObj, xoff, yoff); \
+                     if (srcWhole.cols == src.cols && srcWhole.rows == src.rows) \
+                     { \
+                         Filter< tex_remap_ ## type ##_reader > filter_src(texSrc); \
+@@ -162,6 +195,7 @@
+                     } \
+                     cudaSafeCall( cudaGetLastError() ); \
+                     cudaSafeCall( cudaDeviceSynchronize() ); \
++                    cudaSafeCall( cudaDestroyTextureObject(texObj) ); \
+                 } \
+             };
+ 
+diff -ruN orig_check/opencv_contrib-4.6.0/modules/cudawarping/src/cuda/resize.cu opencv_contrib-4.6.0/modules/cudawarping/src/cuda/resize.cu
+--- a/modules/cudawarping/src/cuda/resize.cu	2022-06-05 18:13:46.000000000 +0300
++++ b/modules/cudawarping/src/cuda/resize.cu	2026-11-28 22:21:40.893134622 +0200
+@@ -135,20 +135,24 @@
+     template <typename T> struct TextureAccessor;
+ 
+     #define OPENCV_CUDA_IMPLEMENT_RESIZE_TEX(type) \
+-        texture<type, cudaTextureType2D, cudaReadModeElementType> tex_resize_##type (0, cudaFilterModePoint, cudaAddressModeClamp); \
+         template <> struct TextureAccessor<type> \
+         { \
+             typedef type elem_type; \
+             typedef int index_type; \
+             int xoff; \
+             int yoff; \
++            cudaTextureObject_t texObj; \
+             __device__ __forceinline__ elem_type operator ()(index_type y, index_type x) const \
+             { \
+-                return tex2D(tex_resize_##type, x + xoff, y + yoff); \
++                return tex2D<type>(texObj, x + xoff, y + yoff); \
+             } \
+-            __host__ static void bind(const PtrStepSz<type>& mat) \
++            __host__ static TextureAccessor<type> make(int xoff_, int yoff_, cudaTextureObject_t obj) \
+             { \
+-                bindTexture(&tex_resize_##type, mat); \
++                TextureAccessor<type> t; \
++                t.xoff = xoff_; \
++                t.yoff = yoff_; \
++                t.texObj = obj; \
++                return t; \
+             } \
+         };
+ 
+@@ -167,15 +171,28 @@
+     #undef OPENCV_CUDA_IMPLEMENT_RESIZE_TEX
+ 
+     template <typename T>
+-    TextureAccessor<T> texAccessor(const PtrStepSz<T>& mat, int yoff, int xoff)
++    TextureAccessor<T> texAccessor(const PtrStepSz<T>& mat, int yoff, int xoff, cudaTextureObject_t* obj)
+     {
+-        TextureAccessor<T>::bind(mat);
++        *obj = 0;
++        cudaResourceDesc texRes;
++        memset(&texRes, 0, sizeof(texRes));
++        texRes.resType = cudaResourceTypePitch2D;
++        texRes.res.pitch2D.devPtr = const_cast<T*>(mat.ptr());
++        texRes.res.pitch2D.height = mat.rows;
++        texRes.res.pitch2D.width = mat.cols;
++        texRes.res.pitch2D.pitchInBytes = mat.step;
++        texRes.res.pitch2D.desc = cudaCreateChannelDesc<T>();
++
++        cudaTextureDesc texDescr;
++        memset(&texDescr, 0, sizeof(texDescr));
++        texDescr.filterMode = cudaFilterModePoint;
++        texDescr.addressMode[0] = cudaAddressModeClamp;
++        texDescr.addressMode[1] = cudaAddressModeClamp;
++        texDescr.addressMode[2] = cudaAddressModeClamp;
++        texDescr.readMode = cudaReadModeElementType;
++        cudaSafeCall( cudaCreateTextureObject(obj, &texRes, &texDescr, 0) );
+ 
+-        TextureAccessor<T> t;
+-        t.xoff = xoff;
+-        t.yoff = yoff;
+-
+-        return t;
++        return TextureAccessor<T>::make(xoff, yoff, *obj);
+     }
+ 
+     // callers for nearest interpolation
+@@ -199,10 +216,12 @@
+         const dim3 block(32, 8);
+         const dim3 grid(divUp(dst.cols, block.x), divUp(dst.rows, block.y));
+ 
+-        resize<<<grid, block>>>(texAccessor(srcWhole, yoff, xoff), dst, fy, fx);
++        cudaTextureObject_t texObj = 0;
++        resize<<<grid, block>>>(texAccessor(srcWhole, yoff, xoff, &texObj), dst, fy, fx);
+         cudaSafeCall( cudaGetLastError() );
+ 
+         cudaSafeCall( cudaDeviceSynchronize() );
++        cudaSafeCall( cudaDestroyTextureObject(texObj) );
+     }
+ 
+     // callers for linear interpolation
+@@ -226,16 +245,17 @@
+         const dim3 block(32, 8);
+         const dim3 grid(divUp(dst.cols, block.x), divUp(dst.rows, block.y));
+ 
++        cudaTextureObject_t texObj = 0;
+         if (srcWhole.data == src.data)
+         {
+-            TextureAccessor<T> texSrc = texAccessor(src, 0, 0);
++            TextureAccessor<T> texSrc = texAccessor(src, 0, 0, &texObj);
+             LinearFilter< TextureAccessor<T> > filteredSrc(texSrc);
+ 
+             resize<<<grid, block>>>(filteredSrc, dst, fy, fx);
+         }
+         else
+         {
+-            TextureAccessor<T> texSrc = texAccessor(srcWhole, yoff, xoff);
++            TextureAccessor<T> texSrc = texAccessor(srcWhole, yoff, xoff, &texObj);
+ 
+             BrdReplicate<T> brd(src.rows, src.cols);
+             BorderReader<TextureAccessor<T>, BrdReplicate<T> > brdSrc(texSrc, brd);
+@@ -247,6 +267,7 @@
+         cudaSafeCall( cudaGetLastError() );
+ 
+         cudaSafeCall( cudaDeviceSynchronize() );
++        cudaSafeCall( cudaDestroyTextureObject(texObj) );
+     }
+ 
+     // callers for cubic interpolation
+@@ -274,16 +295,17 @@
+         const dim3 block(32, 8);
+         const dim3 grid(divUp(dst.cols, block.x), divUp(dst.rows, block.y));
+ 
++        cudaTextureObject_t texObj = 0;
+         if (srcWhole.data == src.data)
+         {
+-            TextureAccessor<T> texSrc = texAccessor(src, 0, 0);
++            TextureAccessor<T> texSrc = texAccessor(src, 0, 0, &texObj);
+             CubicFilter< TextureAccessor<T> > filteredSrc(texSrc);
+ 
+             resize<<<grid, block>>>(filteredSrc, dst, fy, fx);
+         }
+         else
+         {
+-            TextureAccessor<T> texSrc = texAccessor(srcWhole, yoff, xoff);
++            TextureAccessor<T> texSrc = texAccessor(srcWhole, yoff, xoff, &texObj);
+ 
+             BrdReplicate<T> brd(src.rows, src.cols);
+             BorderReader<TextureAccessor<T>, BrdReplicate<T> > brdSrc(texSrc, brd);
+@@ -295,6 +317,7 @@
+         cudaSafeCall( cudaGetLastError() );
+ 
+         cudaSafeCall( cudaDeviceSynchronize() );
++        cudaSafeCall( cudaDestroyTextureObject(texObj) );
+     }
+ 
+     // ResizeNearestDispatcher
+diff -ruN orig_check/opencv_contrib-4.6.0/modules/cudawarping/src/cuda/warp.cu opencv_contrib-4.6.0/modules/cudawarping/src/cuda/warp.cu
+--- a/modules/cudawarping/src/cuda/warp.cu	2022-06-05 18:13:46.000000000 +0300
++++ b/modules/cudawarping/src/cuda/warp.cu	2026-11-28 21:12:37.966817092 +0200
+@@ -197,16 +197,16 @@
+         };
+ 
+         #define OPENCV_CUDA_IMPLEMENT_WARP_TEX(type) \
+-            texture< type , cudaTextureType2D > tex_warp_ ## type (0, cudaFilterModePoint, cudaAddressModeClamp); \
+             struct tex_warp_ ## type ## _reader \
+             { \
+                 typedef type elem_type; \
+                 typedef int index_type; \
+                 int xoff, yoff; \
+-                tex_warp_ ## type ## _reader (int xoff_, int yoff_) : xoff(xoff_), yoff(yoff_) {} \
++                cudaTextureObject_t texObj; \
++                tex_warp_ ## type ## _reader (cudaTextureObject_t texObj_, int xoff_, int yoff_) : texObj(texObj_), xoff(xoff_), yoff(yoff_) {} \
+                 __device__ __forceinline__ elem_type operator ()(index_type y, index_type x) const \
+                 { \
+-                    return tex2D(tex_warp_ ## type , x + xoff, y + yoff); \
++                    return tex2D<type>(texObj, x + xoff, y + yoff); \
+                 } \
+             }; \
+             template <class Transform, template <typename> class Filter, template <typename> class B> struct WarpDispatcherNonStream<Transform, Filter, B, type> \
+@@ -216,14 +216,31 @@
+                     typedef typename TypeVec<float, VecTraits< type >::cn>::vec_type work_type; \
+                     dim3 block(32, cc20 ? 8 : 4); \
+                     dim3 grid(divUp(dst.cols, block.x), divUp(dst.rows, block.y)); \
+-                    bindTexture(&tex_warp_ ## type , srcWhole); \
+-                    tex_warp_ ## type ##_reader texSrc(xoff, yoff); \
++                    cudaTextureObject_t texObj = 0; \
++                    { \
++                        cudaResourceDesc texRes; memset(&texRes, 0, sizeof(texRes)); \
++                        texRes.resType = cudaResourceTypePitch2D; \
++                        texRes.res.pitch2D.devPtr = srcWhole.ptr(); \
++                        texRes.res.pitch2D.height = srcWhole.rows; \
++                        texRes.res.pitch2D.width = srcWhole.cols; \
++                        texRes.res.pitch2D.pitchInBytes = srcWhole.step; \
++                        texRes.res.pitch2D.desc = cudaCreateChannelDesc<type>(); \
++                        cudaTextureDesc texDescr; memset(&texDescr, 0, sizeof(texDescr)); \
++                        texDescr.filterMode = cudaFilterModePoint; \
++                        texDescr.addressMode[0] = cudaAddressModeClamp; \
++                        texDescr.addressMode[1] = cudaAddressModeClamp; \
++                        texDescr.addressMode[2] = cudaAddressModeClamp; \
++                        texDescr.readMode = cudaReadModeElementType; \
++                        cudaCreateTextureObject(&texObj, &texRes, &texDescr, 0); \
++                    } \
++                    tex_warp_ ## type ##_reader texSrc(texObj, xoff, yoff); \
+                     B<work_type> brd(src.rows, src.cols, VecTraits<work_type>::make(borderValue)); \
+                     BorderReader< tex_warp_ ## type ##_reader, B<work_type> > brdSrc(texSrc, brd); \
+                     Filter< BorderReader< tex_warp_ ## type ##_reader, B<work_type> > > filter_src(brdSrc); \
+                     warp<Transform><<<grid, block>>>(filter_src, dst, warpMat); \
+                     cudaSafeCall( cudaGetLastError() ); \
+                     cudaSafeCall( cudaDeviceSynchronize() ); \
++                    cudaSafeCall( cudaDestroyTextureObject(texObj) ); \
+                 } \
+             }; \
+             template <class Transform, template <typename> class Filter> struct WarpDispatcherNonStream<Transform, Filter, BrdReplicate, type> \
+@@ -232,8 +249,24 @@
+                 { \
+                     dim3 block(32, 8); \
+                     dim3 grid(divUp(dst.cols, block.x), divUp(dst.rows, block.y)); \
+-                    bindTexture(&tex_warp_ ## type , srcWhole); \
+-                    tex_warp_ ## type ##_reader texSrc(xoff, yoff); \
++                    cudaTextureObject_t texObj = 0; \
++                    { \
++                        cudaResourceDesc texRes; memset(&texRes, 0, sizeof(texRes)); \
++                        texRes.resType = cudaResourceTypePitch2D; \
++                        texRes.res.pitch2D.devPtr = srcWhole.ptr(); \
++                        texRes.res.pitch2D.height = srcWhole.rows; \
++                        texRes.res.pitch2D.width = srcWhole.cols; \
++                        texRes.res.pitch2D.pitchInBytes = srcWhole.step; \
++                        texRes.res.pitch2D.desc = cudaCreateChannelDesc<type>(); \
++                        cudaTextureDesc texDescr; memset(&texDescr, 0, sizeof(texDescr)); \
++                        texDescr.filterMode = cudaFilterModePoint; \
++                        texDescr.addressMode[0] = cudaAddressModeClamp; \
++                        texDescr.addressMode[1] = cudaAddressModeClamp; \
++                        texDescr.addressMode[2] = cudaAddressModeClamp; \
++                        texDescr.readMode = cudaReadModeElementType; \
++                        cudaCreateTextureObject(&texObj, &texRes, &texDescr, 0); \
++                    } \
++                    tex_warp_ ## type ##_reader texSrc(texObj, xoff, yoff); \
+                     if (srcWhole.cols == src.cols && srcWhole.rows == src.rows) \
+                     { \
+                         Filter< tex_warp_ ## type ##_reader > filter_src(texSrc); \
+@@ -248,6 +281,7 @@
+                     } \
+                     cudaSafeCall( cudaGetLastError() ); \
+                     cudaSafeCall( cudaDeviceSynchronize() ); \
++                    cudaSafeCall( cudaDestroyTextureObject(texObj) ); \
+                 } \
+             };
+ 
+diff -ruN orig_check/opencv_contrib-4.6.0/modules/cudev/include/opencv2/cudev/ptr2d/texture.hpp opencv_contrib-4.6.0/modules/cudev/include/opencv2/cudev/ptr2d/texture.hpp
+--- a/modules/cudev/include/opencv2/cudev/ptr2d/texture.hpp	2022-06-05 18:13:46.000000000 +0300
++++ b/modules/cudev/include/opencv2/cudev/ptr2d/texture.hpp	2026-11-28 20:58:52.951047348 +0200
+@@ -52,44 +52,6 @@
+ #include "gpumat.hpp"
+ #include "traits.hpp"
+ 
+-#if CUDART_VERSION >= 5050
+-
+-namespace
+-{
+-    template <typename T> struct CvCudevTextureRef
+-    {
+-        typedef texture<T, cudaTextureType2D, cudaReadModeElementType> TexRef;
+-
+-        static TexRef ref;
+-
+-        __host__ static void bind(const cv::cudev::GlobPtrSz<T>& mat,
+-                                  bool normalizedCoords = false,
+-                                  cudaTextureFilterMode filterMode = cudaFilterModePoint,
+-                                  cudaTextureAddressMode addressMode = cudaAddressModeClamp)
+-        {
+-            ref.normalized = normalizedCoords;
+-            ref.filterMode = filterMode;
+-            ref.addressMode[0] = addressMode;
+-            ref.addressMode[1] = addressMode;
+-            ref.addressMode[2] = addressMode;
+-
+-            cudaChannelFormatDesc desc = cudaCreateChannelDesc<T>();
+-
+-            CV_CUDEV_SAFE_CALL( cudaBindTexture2D(0, &ref, mat.data, &desc, mat.cols, mat.rows, mat.step) );
+-        }
+-
+-        __host__ static void unbind()
+-        {
+-            cudaUnbindTexture(ref);
+-        }
+-    };
+-
+-    template <typename T>
+-    typename CvCudevTextureRef<T>::TexRef CvCudevTextureRef<T>::ref;
+-}
+-
+-#endif
+-
+ namespace cv { namespace cudev {
+ 
+ //! @addtogroup cudev
+@@ -106,73 +68,51 @@
+ 
+     __device__ __forceinline__ T operator ()(float y, float x) const
+     {
+-    #if CV_CUDEV_ARCH < 300
+-        // Use the texture reference
+-        return tex2D(CvCudevTextureRef<T>::ref, x, y);
+-    #else
+         // Use the texture object
+         return tex2D<T>(texObj, x, y);
+-    #endif
+     }
+ };
+ 
+ template <typename T> struct Texture : TexturePtr<T>
+ {
+     int rows, cols;
+-    bool cc30;
+ 
+     __host__ explicit Texture(const GlobPtrSz<T>& mat,
+                               bool normalizedCoords = false,
+                               cudaTextureFilterMode filterMode = cudaFilterModePoint,
+                               cudaTextureAddressMode addressMode = cudaAddressModeClamp)
+     {
+-        cc30 = deviceSupports(FEATURE_SET_COMPUTE_30);
++        CV_Assert( deviceSupports(FEATURE_SET_COMPUTE_30) );
+ 
+         rows = mat.rows;
+         cols = mat.cols;
+ 
+-        if (cc30)
+-        {
+-            // Use the texture object
+-            cudaResourceDesc texRes;
+-            std::memset(&texRes, 0, sizeof(texRes));
+-            texRes.resType = cudaResourceTypePitch2D;
+-            texRes.res.pitch2D.devPtr = mat.data;
+-            texRes.res.pitch2D.height = mat.rows;
+-            texRes.res.pitch2D.width = mat.cols;
+-            texRes.res.pitch2D.pitchInBytes = mat.step;
+-            texRes.res.pitch2D.desc = cudaCreateChannelDesc<T>();
+-
+-            cudaTextureDesc texDescr;
+-            std::memset(&texDescr, 0, sizeof(texDescr));
+-            texDescr.normalizedCoords = normalizedCoords;
+-            texDescr.filterMode = filterMode;
+-            texDescr.addressMode[0] = addressMode;
+-            texDescr.addressMode[1] = addressMode;
+-            texDescr.addressMode[2] = addressMode;
+-            texDescr.readMode = cudaReadModeElementType;
+-
+-            CV_CUDEV_SAFE_CALL( cudaCreateTextureObject(&this->texObj, &texRes, &texDescr, 0) );
+-        }
+-        else
+-        {
+-            // Use the texture reference
+-            CvCudevTextureRef<T>::bind(mat, normalizedCoords, filterMode, addressMode);
+-        }
++        // Use the texture object
++        cudaResourceDesc texRes;
++        std::memset(&texRes, 0, sizeof(texRes));
++        texRes.resType = cudaResourceTypePitch2D;
++        texRes.res.pitch2D.devPtr = mat.data;
++        texRes.res.pitch2D.height = mat.rows;
++        texRes.res.pitch2D.width = mat.cols;
++        texRes.res.pitch2D.pitchInBytes = mat.step;
++        texRes.res.pitch2D.desc = cudaCreateChannelDesc<T>();
++
++        cudaTextureDesc texDescr;
++        std::memset(&texDescr, 0, sizeof(texDescr));
++        texDescr.normalizedCoords = normalizedCoords;
++        texDescr.filterMode = filterMode;
++        texDescr.addressMode[0] = addressMode;
++        texDescr.addressMode[1] = addressMode;
++        texDescr.addressMode[2] = addressMode;
++        texDescr.readMode = cudaReadModeElementType;
++
++        CV_CUDEV_SAFE_CALL( cudaCreateTextureObject(&this->texObj, &texRes, &texDescr, 0) );
+     }
+ 
+     __host__ ~Texture()
+     {
+-        if (cc30)
+-        {
+-            // Use the texture object
+-            cudaDestroyTextureObject(this->texObj);
+-        }
+-        else
+-        {
+-            // Use the texture reference
+-            CvCudevTextureRef<T>::unbind();
+-        }
++        // Use the texture object
++        cudaDestroyTextureObject(this->texObj);
+     }
+ };
+ 

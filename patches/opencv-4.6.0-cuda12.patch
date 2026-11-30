@@ -1,0 +1,17 @@
+diff -ruN orig_check/opencv-4.6.0/modules/core/include/opencv2/core/cuda/common.hpp opencv-4.6.0/modules/core/include/opencv2/core/cuda/common.hpp
+--- a/modules/core/include/opencv2/core/cuda/common.hpp	2022-06-05 18:32:44.000000000 +0300
++++ b/modules/core/include/opencv2/core/cuda/common.hpp	2026-11-28 20:58:52.923046900 +0200
+@@ -96,11 +96,13 @@
+             return (total + grain - 1) / grain;
+         }
+ 
++#if (CUDART_VERSION < 12000)
+         template<class T> inline void bindTexture(const textureReference* tex, const PtrStepSz<T>& img)
+         {
+             cudaChannelFormatDesc desc = cudaCreateChannelDesc<T>();
+             cudaSafeCall( cudaBindTexture2D(0, tex, img.ptr(), &desc, img.cols, img.rows, img.step) );
+         }
++#endif
+ 
+         template<class T> inline void createTextureObjectPitch2D(cudaTextureObject_t* tex, PtrStepSz<T>& img, const cudaTextureDesc& texDesc)
+         {

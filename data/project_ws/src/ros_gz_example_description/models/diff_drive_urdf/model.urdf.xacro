@@ -321,6 +321,7 @@
           <image>
             <width>640</width> <!-- Increased resolution for better fidelity -->
             <height>480</height>
+            <format>L8</format>
           </image>
           <clip>
             <near>0.1</near>
@@ -418,6 +419,7 @@
           <image>
             <width>640</width> <!-- Increased resolution for better fidelity -->
             <height>480</height>
+            <format>L8</format>
           </image>
           <clip>
             <near>0.1</near>

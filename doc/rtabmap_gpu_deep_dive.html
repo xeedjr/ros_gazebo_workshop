@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RTAB-Map GPU Deep Dive: Stereo Matching &amp; Optical Flow</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: #1a1a1a;
+    background: #f5f6f8;
+    line-height: 1.55;
+  }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 28px 20px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 30px 0 10px; padding-bottom: 4px; border-bottom: 1px solid #e2e2e2; }
+  .sub { color: #555; font-size: 14px; margin: 0 0 20px; }
+  .card { background: #fff; border: 1px solid #e2e2e2; border-radius: 10px; padding: 16px 18px;
+          box-shadow: 0 1px 2px rgba(0,0,0,.04); margin: 12px 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; margin: 8px 0; }
+  th, td { border: 1px solid #e2e2e2; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #f0f1f3; font-weight: 600; }
+  tr:nth-child(even) td { background: #fafbfc; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px;
+         background: #eee; padding: 1px 5px; border-radius: 4px; }
+  pre { background: #2d2d2d; color: #eaeaea; padding: 12px 14px; border-radius: 8px;
+        overflow-x: auto; font-size: 12.5px; line-height: 1.5; }
+  pre code { background: none; padding: 0; color: inherit; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px;
+          border: 1px solid #e2e2e2; border-radius: 20px; padding: 2px 10px; margin: 0 4px 4px 0; }
+  .swatch { width: 11px; height: 11px; border-radius: 3px; display: inline-block; border: 1px solid rgba(0,0,0,.15); }
+  .gpu  { background: #d4efdf; border-color: #a9dfbf; }
+  .cpu  { background: #fadbd8; border-color: #f1948a; }
+  .off  { background: #e5e7e9; border-color: #ccc; }
+  .callout { border-left: 4px solid #4a90d9; background: #eef5fc; padding: 10px 14px;
+             border-radius: 0 8px 8px 0; margin: 12px 0; font-size: 14px; }
+  .warn  { border-left-color: #d9822b; background: #fdf3e7; }
+  .good  { border-left-color: #2e8b57; background: #eefaf1; }
+  .footer { margin-top: 26px; font-size: 12.5px; color: #888; }
+  .footer code { background: #eee; padding: 1px 5px; border-radius: 4px; }
+  ol.lever li { margin-bottom: 10px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>RTAB-Map GPU Deep Dive: Stereo Matching &amp; Optical Flow</h1>
+  <p class="sub">
+    Verified against this workspace&rsquo;s from-source build:
+    <code>src/rtabmap</code> (librtabmap_core.so.<b>0.23.14</b>) + <code>src/rtabmap_ros</code>,
+    OpenCV 4.6.0 CUDA build at <code>/opt/opencv-cuda</code> (RTX 4060, sm_89).
+    640&times;480 stereo, Kp/MaxFeatures=500, ORB, all default parameters unless noted.
+  </p>
+
+  <div class="legend" style="margin-bottom:14px">
+    <span class="chip gpu"><span class="swatch" style="background:#a9dfbf"></span> Runs on GPU today</span>
+    <span class="chip cpu"><span class="swatch" style="background:#f1948a"></span> Runs on CPU today (GPU path exists, disabled)</span>
+    <span class="chip off"><span class="swatch" style="background:#ccc"></span> CPU-only, no GPU option</span>
+  </div>
+
+  <h2>1. Correction: dense SGBM is NOT in the current hot path</h2>
+  <div class="card">
+    <p>
+      Dense stereo matching (<code>cv::StereoSGBM</code>,
+      <code>corelib/src/stereo/StereoSGBM.cpp:117</code>) is only invoked when the SLAM node runs with
+      <code>stereo_to_depth: true</code>
+      (<code>rtabmap_slam/src/CoreWrapper.cpp:1481&ndash;1515</code>, constructor default
+      <b>false</b> at <code>CoreWrapper.cpp:141</code>).
+      The launch never sets it, so <b>no dense matching runs at all</b> in the current config.
+    </p>
+    <div class="callout warn">
+      Side effect: with pure stereo and no depth image, the <code>Grid/...</code> occupancy-grid
+      module has no depth to fill &mdash; the 3D grid is only ever populated by whatever else writes it.
+    </div>
+    <p>What actually runs per frame in stereo VO is <b>sparse</b> stereo correspondence:</p>
+    <table>
+      <tr><th>Parameter</th><th>Default</th><th>Backend</th></tr>
+      <tr><td><code>Stereo/OpticalFlow = true</code></td><td>true</td><td><code>StereoOpticalFlow</code> &mdash; PyrLK per feature</td></tr>
+      <tr><td><code>Stereo/OpticalFlow = false</code></td><td>&mdash;</td><td>block matching (winWidth&times;winHeight search), CPU-only</td></tr>
+    </table>
+    <p class="sub" style="margin:0">Parameter definition: <code>corelib/include/rtabmap/core/Parameters.h:872</code></p>
+  </div>
+
+  <h2>2. Verified per-frame cost, stereo_odometry node</h2>
+  <div class="card">
+    <table>
+      <tr><th>Step</th><th>Code</th><th>Status today</th></tr>
+      <tr>
+        <td>ORB detect + descriptors</td>
+        <td><code>Features2d.cpp</code> (ORB_GPU)</td>
+        <td><span class="chip gpu"><span class="swatch" style="background:#a9dfbf"></span> GPU</span> via <code>ORB/Gpu:'true'</code></td>
+      </tr>
+      <tr>
+        <td>Stereo correspondences (find each left feature in right image)</td>
+        <td><code>Features2d.cpp:1033&ndash;1047</code> &rarr; <code>Stereo.cpp:185</code>
+            <code>util2d::calcOpticalFlowPyrLKStereo</code> (15&times;3 win, 5 levels, 30 iters)</td>
+        <td><span class="chip cpu"><span class="swatch" style="background:#f1948a"></span> CPU</span>
+            &mdash; <code>Stereo/Gpu</code> defaults false</td>
+      </tr>
+      <tr>
+        <td>Frame-to-frame correspondences</td>
+        <td><code>RegistrationVis.cpp:1198 / 1527</code> &mdash; <code>cv::BFMatcher</code>
+            (FLANN KdTree, 40px guess window)</td>
+        <td><span class="chip cpu"><span class="swatch" style="background:#f1948a"></span> CPU</span> (small&ndash;moderate)</td>
+      </tr>
+      <tr>
+        <td>3D-2D PnP + RANSAC</td>
+        <td><code>RegistrationVis.cpp</code></td>
+        <td><span class="chip off"><span class="swatch" style="background:#ccc"></span> CPU</span> (small)</td>
+      </tr>
+      <tr>
+        <td><b>Local bundle adjustment (g2o, &le;10 frames)</b></td>
+        <td><code>OdometryF2M.cpp:350&ndash;356</code></td>
+        <td><span class="chip off"><span class="swatch" style="background:#ccc"></span> CPU</span>
+            &mdash; <b>usually the single biggest per-frame cost</b></td>
+      </tr>
+      <tr>
+        <td>BOW words</td>
+        <td>GlobalDescriptorExtractor</td>
+        <td><span class="chip off"><span class="swatch" style="background:#ccc"></span> CPU</span> (small)</td>
+      </tr>
+    </table>
+    <div class="callout">
+      Key finding: <code>OdomF2M/BundleAdjustment</code> <b>defaults to 1 (g2o)</b> whenever rtabmap
+      is built with g2o (<code>Parameters.h:533&ndash;536</code>; this build links
+      <code>libg2o_types_slam2d.so.0.1</code>), so a small g2o BA runs <b>every frame</b>, not just
+      keyframes. g2o has no CUDA backend &mdash; this step can&rsquo;t move to GPU; it can only be
+      shrunk or disabled.
+    </div>
+  </div>
+
+  <h2>3. The GPU paths already exist and are compiled in &mdash; just off</h2>
+  <div class="card">
+    <p><b>Build verification (no rebuild needed):</b></p>
+    <pre><code>build/rtabmap/CMakeCache.txt:
+  OpenCV_DIR:UNINITIALIZED=/opt/opencv-cuda/lib/cmake/opencv4
+
+readelf -d install/rtabmap/lib/librtabmap_core.so  (NEEDED):
+  libopencv_cudafeatures2d.so.406   &larr; ORB detection
+  libopencv_cudaoptflow.so.406      &larr; sparse PyrLK (stereo + visual correspondences)
+  libopencv_cudaimgproc.so.406      &larr; GPU image ops (cvtColor, warpAffine)</code></pre>
+    <p>So the <code>HAVE_OPENCV_CUDAOPTFLOW</code> / <code>HAVE_OPENCV_CUDEV</code> code paths in the
+       sources are live in the installed binary. Relevant parameters (all default <b>false</b>):</p>
+    <table>
+      <tr><th>Param</th><th>Effect</th><th>Code</th></tr>
+      <tr>
+        <td><code>Stereo/Gpu: true</code></td>
+        <td>stereo correspondences via <code>cv::cuda::SparsePyrLKOpticalFlow</code></td>
+        <td><code>Stereo.cpp:210&ndash;251</code>, wired in <code>Features2d.cpp:981&ndash;1047</code></td>
+      </tr>
+      <tr>
+        <td><code>Vis/CorType: 1</code> + <code>Vis/CorFlowGpu: true</code></td>
+        <td>frame-to-frame correspondences via GPU sparse PyrLK</td>
+        <td><code>RegistrationVis.cpp:712&ndash;737</code></td>
+      </tr>
+      <tr>
+        <td><code>ORB/Gpu</code> (already true)</td>
+        <td>GPU ORB detection</td>
+        <td><code>cudafeatures2d</code></td>
+      </tr>
+    </table>
+    <p><b>Notes on the GPU flow path:</b></p>
+    <ul>
+      <li>
+        GPU images are cached in <code>SensorData::imageRawGpu()</code>
+        (<code>RegistrationVis.cpp:574&ndash;602</code>) &mdash; one H2D upload per frame
+        (~0.6&nbsp;MB total for both 640&times;480 grayscale images), negligible;
+        BGR&rarr;GRAY then happens on GPU via <code>cuda::cvtColor</code>.
+      </li>
+      <li>
+        The GPU path <b>ignores</b> <code>Stereo/UseMinEigenVals</code> and <code>Stereo/Eps</code>
+        (fixed iteration count, no min-eigenvalue rejection) &mdash; per the parameter description at
+        <code>Parameters.h:878</code>. Expect small correspondence-quality differences; worth a
+        loop-closure A/B since recent run history is sensitive to that.
+      </li>
+      <li>
+        The block-matching stereo variant has <b>no</b> GPU implementation:
+        <code>Stereo.cpp:115</code> &mdash; <code>"GPU support for this approach is not implemented!"</code>.
+        Only the optical-flow variant is GPU-able.
+      </li>
+    </ul>
+  </div>
+
+  <h2>4. The SLAM node is mostly a free rider (so ORB/Gpu there is a no-op)</h2>
+  <div class="card">
+    <ul>
+      <li>
+        <code>Mem/UseOdomFeatures</code> defaults <b>true</b> (<code>Parameters.h:248</code>); the SLAM
+        node receives the odom node&rsquo;s keypoints/3D points/descriptors via
+        <code>odom_info</code> (<code>CoreWrapper.cpp:1346&ndash;1350, 1710&ndash;1714</code>).
+      </li>
+      <li>
+        In <code>Memory::addLink</code> (<code>Memory.cpp:5573&ndash;5576</code>), re-detection and
+        re-triangulation are skipped entirely when odometry features are received &mdash; so the SLAM
+        node does <b>not</b> re-run stereo correspondences per frame, and
+        <code>ORB/Gpu:'true'</code> on <code>rtabmap_slam</code>/<code>rtabmap_viz</code> is
+        effectively <b>dead config</b> in the current wiring (harmless, but it doesn&rsquo;t do what
+        it looks like).
+      </li>
+      <li>
+        SLAM node per-frame CPU = BOW retrieval (small) + occasional loop closure
+        (matching + full g2o pose-graph optimization &mdash; heavy but rare, CPU-only).
+      </li>
+    </ul>
+  </div>
+
+  <h2>5. What genuinely cannot go to GPU</h2>
+  <div class="card">
+    <ul>
+      <li>
+        <b>g2o bundle adjustment</b> (per-frame, VO) and <b>g2o pose-graph optimization</b>
+        (loop closures) &mdash; CPU-only backends.
+      </li>
+      <li>
+        <b>Dense SGBM</b> if <code>stereo_to_depth: true</code> is ever enabled: OpenCV 4.x has
+        <b>no</b> <code>cv::cuda::SGBM</code>/<code>BM</code> (the <code>cudastereo</code> module was
+        removed in OpenCV 4.0; the <code>/opt/opencv-cuda</code> BUILD_LIST correctly doesn&rsquo;t
+        include it). Porting OpenCV 3.4-contrib&rsquo;s <code>cudastereo</code> SGBM would hit the same
+        legacy-texture-API wall as the main OpenCV &mdash; i.e., the same class of patching already done
+        in <code>patches/</code>. Also note <code>StereoSGBM.cpp:117</code> constructs a fresh
+        <code>cv::StereoSGBM</code> object on <i>every call</i> &mdash; a CPU waste independent of GPU.
+      </li>
+    </ul>
+  </div>
+
+  <h2>6. Actionable levers, ranked</h2>
+  <div class="card">
+    <p><b>Zero code changes (parameters only, same string-typed style as the existing <code>ORB/Gpu</code>):</b></p>
+    <ol class="lever">
+      <li>
+        <code>Stereo/Gpu: 'true'</code> on the <code>stereo_odometry</code> node (and harmlessly on
+        <code>rtabmap</code>) &mdash; moves per-frame stereo correspondences to GPU.
+        Ready to go in the current binary.
+      </li>
+      <li>
+        <code>OdomF2M/BundleAdjustment: 0</code> &mdash; the largest single CPU saving (kills per-frame
+        g2o BA), at the cost of some drift accuracy; or keep BA and reduce its size with
+        <code>OdomF2M/BundleAdjustmentMaxFrames</code>.
+      </li>
+      <li>
+        <code>Kp/MaxFeatures: 300</code> (from 500) &mdash; scales flow, matching, PnP, and BA cost all
+        at once; the sim scene is well-textured so it is likely fine.
+      </li>
+      <li>
+        Optionally <code>Vis/CorType: 1</code> + <code>Vis/CorFlowGpu: 'true'</code> &mdash; only if
+        feature matching proves brittle; on GPU the flow cost argument mostly disappears, but it
+        changes correspondence behavior.
+      </li>
+    </ol>
+    <div class="callout good">
+      <b>Measure before tuning:</b>
+      <pre style="margin:8px 0 0"><code>ros2 run rtabmap_odom stereo_odometry --udebug</code></pre>
+      logs <code>"Registration time"</code>, <code>"time keypoints 3D"</code>, and
+      <code>"Local Bundle Adjustment"</code> lines per frame &mdash; those three numbers confirm the
+      cost split above on the actual machine.
+    </div>
+    <p>
+      <b>Bottom line:</b> the &ldquo;biggest win&rdquo; in this build is not SGBM (it&rsquo;s not
+      running) &mdash; it&rsquo;s (a) the ready-made but disabled <code>Stereo/Gpu</code> path, and
+      (b) the per-frame g2o bundle adjustment, which is the biggest CPU consumer but is CPU-bound by
+      nature and best addressed by tuning or disabling.
+    </p>
+  </div>
+
+  <p class="footer">
+    Source tree: <code>data/project_ws/src/rtabmap</code> &middot;
+    <code>data/project_ws/src/rtabmap_ros</code> &middot;
+    Binary: <code>data/project_ws/install/rtabmap/lib/librtabmap_core.so.0.23.14</code> &middot;
+    Compiled 2026-11-30 against <code>/opt/opencv-cuda</code> (OpenCV 4.6.0 + CUDA 12, sm_89)
+  </p>
+</div>
+</body>
+</html>
