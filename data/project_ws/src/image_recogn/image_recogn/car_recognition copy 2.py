@@ -1,0 +1,238 @@
+import rclpy
+from rclpy.node import Node
+from rclpy.time import Time
+from sensor_msgs.msg import Joy, Imu
+from actuator_msgs.msg import Actuators
+from std_msgs.msg import Float64, Float64MultiArray, UInt16MultiArray
+from sensor_msgs.msg import Image
+import math
+from simple_pid import PID
+from multiprocessing import Process, Value
+import threading
+import cv2
+import numpy as np
+from cv_bridge import CvBridge
+import os
+import time
+from rclpy.qos import QoSProfile, ReliabilityPolicy
+
+class CarRecognitionNode(Node):
+
+    init_res = False
+
+    def __init__(self):
+        super().__init__('car_recognition_node')
+        
+        # Initialize subscribers
+        self.camera_subscriber = self.create_subscription(Image, '/camera', self.camera_img_callback, QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT))
+        self.imu_subscriber = self.create_subscription(Imu, '/imu', self.imu_callback, 10)
+
+        # Initialize publisher
+        self.camera_processed_publisher = self.create_publisher(Image, '/camera_processed', QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT))
+        self.camera_cascade_time_publisher = self.create_publisher(Float64, '/camera_cascade_time', QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE))
+        self.yaw_effort_publisher = self.create_publisher(Float64MultiArray, '/yaw_effort', QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE))
+
+        self.cv_bridge = CvBridge()
+
+        self.get_logger().info('imu msg: ' + str(cv2.data.haarcascades))
+
+        # Initialize the tracker
+        self.tracker = cv2.TrackerCSRT_create()
+
+
+    def imu_callback(self, msg):
+        (roll, pitch, yaw) = self.euler_from_quaternion(msg.orientation.x, msg.orientation.y, msg.orientation.z, msg.orientation.w)
+        self.curr_angl_roll = math.degrees(roll)
+        self.curr_angl_pitch = pitch
+
+    def camera_img_callback(self, msg):
+        # Convert ROS Image message to OpenCV image
+        image = self.cv_bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
+
+        c1 = 1.05
+        c2 = 4
+        f = 1
+        fun = "tan"
+        image = self.custom_undistort(image, c1, c2, f, fun)
+
+        # roll stabilize
+        image = self.rotate_image_with_fov(image, 0, 0, 1.047)
+
+        # stabilase horison
+        image = self.shift_horizon_image_with_fov(image, 1.047)
+
+        # Detect and highlight cars
+        image, det_x, det_y = self.detect_and_highlight_cars(image)
+
+        # Calculate yaw effort
+        #if (det_x != None):
+            #detected
+        #    self.tracker.init(image, bbox)
+        #    self.calculate_effort(image, center_x, center_y, det_x, det_y, 1.047)
+
+        # Calculate yaw effort
+        if (det_x != None):
+            #detected
+            # Hardcoded initial bounding box (x, y, width, height)
+            bbox = (det_x-5, det_y-5, 10, 10)
+            self.tracker.init(image, bbox)
+            self.init_res = True
+            (x, y, w, h) = tuple(map(int, bbox))
+            cv2.rectangle(image, (x, y), (x + w, y + h), (0, 255, 0), 1)
+            self.calculate_effort(image,  det_x, det_y, 1.047)
+        else:
+            #Not detected
+            if self.init_res == True:
+                # Update the tracker
+                success, new_bbox = self.tracker.update(image)
+                # Draw bounding box
+                if success:
+                    (x, y, w, h) = tuple(map(int, new_bbox))
+                    cv2.rectangle(image, (x, y), (x + w, y + h), (255, 0, 0), 1)
+
+                    det_x = new_bbox[0]+ new_bbox[2]/2
+                    det_y = new_bbox[1]+ new_bbox[3]/2
+                    self.calculate_effort(image, det_x, det_y, 1.047)
+        
+        # add crossing
+        image = self.add_center_cross(image)
+
+        # Convert processed image back to ROS Image message
+        processed_msg = self.cv_bridge.cv2_to_imgmsg(image, encoding='bgr8')
+
+        # Publish the processed image
+        self.camera_processed_publisher.publish(processed_msg)
+
+    def calculate_effort(self, image, det_x, det_y, fov):
+        (height, width) = image.shape[:2]   
+
+        horisontal_rad_per_pixel = fov / width
+
+        yaw_effort = (width/2 - det_x) * horisontal_rad_per_pixel
+        alt_effort = (height/2 - det_y) * horisontal_rad_per_pixel * -1.0
+
+        yaw_effort_msg = Float64MultiArray()
+        yaw_effort_msg.data = (float(yaw_effort), float(alt_effort))
+        self.yaw_effort_publisher.publish(yaw_effort_msg)
+
+        return 0
+
+    def shift_horizon_image_with_fov(self, image, fov):
+        pitch = self.curr_angl_pitch - math.radians(0)
+        (height, width) = image.shape[:2]  
+        vert_fov = fov/width*height
+        pixel_rad = fov/width
+
+        image_shift_pixels = pitch/pixel_rad
+
+        # Define the transformation matrix for shifting
+        M = np.float32([[1, 0, 0], [0, 1, image_shift_pixels]])
+
+        # Use the warpAffine function to apply the shift
+        shifted_image = cv2.warpAffine(image, M, (width, height))
+
+        return shifted_image
+
+    def rotate_image_with_fov(self, image, roll, pitch, fov):
+        (height, width) = image.shape[:2]
+        center = (width / 2, height / 2)
+
+        angle = self.curr_angl_roll * -1.0
+        scale = 1.0
+        matrix = cv2.getRotationMatrix2D(center, angle, scale)
+        rotated_by_matrix = cv2.warpAffine(image, matrix, (width, height))
+
+        return rotated_by_matrix
+
+    def detect_and_highlight_cars(self, image):
+        # Convert the image to HSV color space
+        hsv_image = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+
+        # Define the lower and upper bounds for the blue color in HSV
+        lower_blue = np.array([100, 50, 50])
+        upper_blue = np.array([140, 255, 255])
+
+        # Create a mask to isolate the blue color
+        mask = cv2.inRange(hsv_image, lower_blue, upper_blue)
+
+        # Find contours in the mask
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+        # Check if any contours are found
+        if contours:
+            # Find the contour with the maximum area
+            max_contour = max(contours, key=cv2.contourArea)
+
+            # Find the centroid of the contour
+            M = cv2.moments(max_contour)
+            if M["m00"] != 0:
+                cx = int(M["m10"] / M["m00"])
+                cy = int(M["m01"] / M["m00"])
+            else:
+                cx = None        
+                cy=None
+        else:
+            cx = None        
+            cy=None
+
+        return (image, cx, cy)
+
+    def custom_undistort(self, image, c1, c2, f, fun):
+        h, w = image.shape[:2]
+
+        # Calculate the undistorted image
+        undistorted_image = image
+
+        return undistorted_image
+
+    def add_center_cross(self, image, cross_line_length=200):
+        # Get the dimensions of the image
+        (height, width) = image.shape[:2]
+
+        # Calculate the center coordinates
+        center = (width // 2, height // 2)
+
+        # Draw horizontal line
+        cv2.line(image, (center[0] - cross_line_length, center[1]), (center[0] + cross_line_length, center[1]), (0, 255, 0), 1)
+
+        # Draw vertical line
+        cv2.line(image, (center[0], center[1] - cross_line_length), (center[0], center[1] + cross_line_length), (0, 255, 0), 1)
+
+        return image
+            
+    def euler_from_quaternion(self, x, y, z, w):
+            """
+            Convert a quaternion into euler angles (roll, pitch, yaw)
+            roll is rotation around x in radians (counterclockwise)
+            pitch is rotation around y in radians (counterclockwise)
+            yaw is rotation around z in radians (counterclockwise)
+            """
+            t0 = +2.0 * (w * x + y * z)
+            t1 = +1.0 - 2.0 * (x * x + y * y)
+            roll_x = math.atan2(t0, t1)
+        
+            t2 = +2.0 * (w * y - z * x)
+            t2 = +1.0 if t2 > +1.0 else t2
+            t2 = -1.0 if t2 < -1.0 else t2
+            pitch_y = math.asin(t2)
+        
+            t3 = +2.0 * (w * z + x * y)
+            t4 = +1.0 - 2.0 * (y * y + z * z)
+            yaw_z = math.atan2(t3, t4)
+        
+            return roll_x, pitch_y, yaw_z # in radians
+    
+def main(args=None):
+    rclpy.init(args=args)
+    node = CarRecognitionNode()
+
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+
+    node.destroy_node()
+    rclpy.shutdown()
+
+if __name__ == '__main__':
+    main()

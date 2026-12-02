@@ -1,0 +1,57 @@
+---
+# Merged Gazebo <-> ROS bridge for the FPV drone.
+#
+# SLAM side (feeds the existing RTAB-Map stereo pipeline, same topics as the
+# diff_drive bot so nothing downstream changes):
+#   camera_left/right  -> /stereo/stereo_camera/{left,right}/image_raw_raw (+camera_info_raw)
+#   imu                -> /bno080/imu            (-> madgwick -> /imu/data -> rtabmap)
+#
+# Control side (feeds the RC/attitude controller):
+#   imu_control        -> /imu_control/data_raw  (raw IMU for fpv_controll)
+#   altimeter          -> /altimeter
+#   fpv/gazebo/command/motor_speed (ROS Actuators -> Gazebo, drives the 4 motors)
+- ros_topic_name: "/clock"
+  gz_topic_name: "/clock"
+  ros_type_name: "rosgraph_msgs/msg/Clock"
+  gz_type_name: "gz.msgs.Clock"
+  direction: GZ_TO_ROS
+- ros_topic_name: "/stereo/stereo_camera/left/image_raw_raw"
+  gz_topic_name: "/camera_left"
+  ros_type_name: "sensor_msgs/msg/Image"
+  gz_type_name: "gz.msgs.Image"
+  direction: GZ_TO_ROS
+- ros_topic_name: "/stereo/stereo_camera/right/image_raw_raw"
+  gz_topic_name: "/camera_right"
+  ros_type_name: "sensor_msgs/msg/Image"
+  gz_type_name: "gz.msgs.Image"
+  direction: GZ_TO_ROS
+- ros_topic_name: "/stereo/stereo_camera/left/camera_info_raw"
+  gz_topic_name: "/camera_left/camera_info"
+  ros_type_name: "sensor_msgs/msg/CameraInfo"
+  gz_type_name: "gz.msgs.CameraInfo"
+  direction: GZ_TO_ROS
+- ros_topic_name: "/stereo/stereo_camera/right/camera_info_raw"
+  gz_topic_name: "/camera_right/camera_info"
+  ros_type_name: "sensor_msgs/msg/CameraInfo"
+  gz_type_name: "gz.msgs.CameraInfo"
+  direction: GZ_TO_ROS
+- ros_topic_name: "/bno080/imu"
+  gz_topic_name: "/imu"
+  ros_type_name: "sensor_msgs/msg/Imu"
+  gz_type_name: "gz.msgs.IMU"
+  direction: GZ_TO_ROS
+- ros_topic_name: "/imu_control/data_raw"
+  gz_topic_name: "/imu_control"
+  ros_type_name: "sensor_msgs/msg/Imu"
+  gz_type_name: "gz.msgs.IMU"
+  direction: GZ_TO_ROS
+- ros_topic_name: "/altimeter"
+  gz_topic_name: "/altimeter"
+  ros_type_name: "ros_gz_interfaces/msg/Altimeter"
+  gz_type_name: "gz.msgs.Altimeter"
+  direction: GZ_TO_ROS
+- ros_topic_name: "fpv/gazebo/command/motor_speed"
+  gz_topic_name: "fpv/gazebo/command/motor_speed"
+  ros_type_name: "actuator_msgs/msg/Actuators"
+  gz_type_name: "gz.msgs.Actuators"
+  direction: ROS_TO_GZ

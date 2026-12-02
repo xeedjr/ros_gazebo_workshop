@@ -1,0 +1,486 @@
+<?xml version="1.0"?>
+<robot name="fpv" xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <!--
+    FPV quadcopter description (single source of truth for TF + Gazebo spawn).
+
+    Body + propellers + MulticopterMotorModel plugins are the flight model
+    (converted from the fpv_sim SDF). The t265 stereo camera + IMU stack is
+    copied from the diff_drive bot so the existing RTAB-Map stereo pipeline
+    (camera_left/camera_right, /bno080/imu) works unchanged:
+
+      - gz camera topics : camera_left, camera_right  (+ /camera_info)
+      - gz IMU (SLAM)    : imu            -> bridge -> /bno080/imu
+      - gz IMU (control) : imu_control    -> bridge -> /imu_control/data_raw
+      - gz altimeter     : altimeter      -> bridge -> /altimeter
+      - gz motor cmd     : fpv/gazebo/command/motor_speed (Actuators)
+  -->
+
+  <!-- ===================== Body ===================== -->
+  <link name="base_link">
+    <inertial>
+      <mass value="0.9"/>
+      <origin xyz="0 0 0"/>
+      <inertia ixx="0.0375" ixy="0" ixz="0" iyy="0.0195" iyz="0" izz="0.0195"/>
+    </inertial>
+    <visual>
+      <geometry><box size="0.5 0.5 0.1"/></geometry>
+      <gazebo>
+        <material>
+          <ambient>0.0 0.0 1.0 1</ambient>
+          <diffuse>0.0 0.0 1.0 1</diffuse>
+          <specular>0.0 0.0 1.0 1</specular>
+        </material>
+      </gazebo>
+    </visual>
+    <collision name="collision">
+      <geometry><box size="0.5 0.5 0.1"/></geometry>
+    </collision>
+  </link>
+
+  <!-- ===================== Propellers ===================== -->
+  <link name="prop1">
+    <inertial>
+      <mass value="0.010"/>
+      <origin xyz="0 0 0"/>
+      <inertia ixx="0.00000001667" ixy="0" ixz="0" iyy="0.000000335" iyz="0" izz="0.000000335"/>
+    </inertial>
+    <visual>
+      <geometry><box size="0.18 0.01 0.005"/></geometry>
+      <gazebo>
+        <material>
+          <ambient>1.0 0.0 0.0 1</ambient>
+          <diffuse>1.0 0.0 0.0 1</diffuse>
+          <specular>1.0 0.0 0.0 1</specular>
+        </material>
+      </gazebo>
+    </visual>
+    <collision name="collision">
+      <geometry><box size="0.18 0.01 0.005"/></geometry>
+    </collision>
+  </link>
+  <joint name="bar_1_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="prop1"/>
+    <origin rpy="0 0 0" xyz="-0.25 0.25 0.1"/>
+    <axis xyz="0 0 1"/>
+  </joint>
+
+  <link name="prop2">
+    <inertial>
+      <mass value="0.010"/>
+      <origin xyz="0 0 0"/>
+      <inertia ixx="0.00000001667" ixy="0" ixz="0" iyy="0.000000335" iyz="0" izz="0.000000335"/>
+    </inertial>
+    <visual>
+      <geometry><box size="0.18 0.01 0.005"/></geometry>
+      <gazebo>
+        <material>
+          <ambient>0.0 1.0 0.0 1</ambient>
+          <diffuse>0.0 1.0 0.0 1</diffuse>
+          <specular>0.0 1.0 0.0 1</specular>
+        </material>
+      </gazebo>
+    </visual>
+    <collision name="collision">
+      <geometry><box size="0.18 0.01 0.005"/></geometry>
+    </collision>
+  </link>
+  <joint name="bar_2_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="prop2"/>
+    <origin rpy="0 0 0" xyz="0.25 0.25 0.1"/>
+    <axis xyz="0 0 1"/>
+  </joint>
+
+  <link name="prop3">
+    <inertial>
+      <mass value="0.010"/>
+      <origin xyz="0 0 0"/>
+      <inertia ixx="0.00000001667" ixy="0" ixz="0" iyy="0.000000335" iyz="0" izz="0.000000335"/>
+    </inertial>
+    <visual>
+      <geometry><box size="0.18 0.01 0.005"/></geometry>
+      <gazebo>
+        <material>
+          <ambient>1.0 0.0 0.0 1</ambient>
+          <diffuse>1.0 0.0 0.0 1</diffuse>
+          <specular>1.0 0.0 0.0 1</specular>
+        </material>
+      </gazebo>
+    </visual>
+    <collision name="collision">
+      <geometry><box size="0.18 0.01 0.005"/></geometry>
+    </collision>
+  </link>
+  <joint name="bar_3_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="prop3"/>
+    <origin rpy="0 0 0" xyz="-0.25 -0.25 0.1"/>
+    <axis xyz="0 0 1"/>
+  </joint>
+
+  <link name="prop4">
+    <inertial>
+      <mass value="0.010"/>
+      <origin xyz="0 0 0"/>
+      <inertia ixx="0.00000001667" ixy="0" ixz="0" iyy="0.000000335" iyz="0" izz="0.000000335"/>
+    </inertial>
+    <visual>
+      <geometry><box size="0.18 0.01 0.005"/></geometry>
+      <gazebo>
+        <material>
+          <ambient>0.0 1.0 0.0 1</ambient>
+          <diffuse>0.0 1.0 0.0 1</diffuse>
+          <specular>0.0 1.0 0.0 1</specular>
+        </material>
+      </gazebo>
+    </visual>
+    <collision name="collision">
+      <geometry><box size="0.18 0.01 0.005"/></geometry>
+    </collision>
+  </link>
+  <joint name="bar_4_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="prop4"/>
+    <origin rpy="0 0 0" xyz="0.25 -0.25 0.1"/>
+    <axis xyz="0 0 1"/>
+  </joint>
+
+  <!-- ===================== Gazebo plugins ===================== -->
+  <gazebo>
+    <!-- 4x MulticopterMotorModel: subscribes to <model>/gazebo/command/motor_speed -->
+    <plugin filename="gz-sim-multicopter-motor-model-system" name="gz::sim::systems::MulticopterMotorModel">
+      <jointName>bar_1_joint</jointName>
+      <linkName>prop1</linkName>
+      <turningDirection>cw</turningDirection>
+      <timeConstantUp>0.000125</timeConstantUp>
+      <timeConstantDown>0.00025</timeConstantDown>
+      <maxRotVelocity>2000.0</maxRotVelocity>
+      <motorConstant>8.54858e-06</motorConstant>
+      <momentConstant>0.016</momentConstant>
+      <commandSubTopic>gazebo/command/motor_speed</commandSubTopic>
+      <motorNumber>0</motorNumber>
+      <rotorDragCoefficient>8.06428e-05</rotorDragCoefficient>
+      <rollingMomentCoefficient>1e-06</rollingMomentCoefficient>
+      <motorSpeedPubTopic>motor_speed/1</motorSpeedPubTopic>
+      <rotorVelocitySlowdownSim>10</rotorVelocitySlowdownSim>
+      <motorType>velocity</motorType>
+    </plugin>
+    <plugin filename="gz-sim-multicopter-motor-model-system" name="gz::sim::systems::MulticopterMotorModel">
+      <jointName>bar_2_joint</jointName>
+      <linkName>prop2</linkName>
+      <turningDirection>ccw</turningDirection>
+      <timeConstantUp>0.000125</timeConstantUp>
+      <timeConstantDown>0.00025</timeConstantDown>
+      <maxRotVelocity>2000.0</maxRotVelocity>
+      <motorConstant>8.54858e-06</motorConstant>
+      <momentConstant>0.016</momentConstant>
+      <commandSubTopic>gazebo/command/motor_speed</commandSubTopic>
+      <motorNumber>1</motorNumber>
+      <rotorDragCoefficient>8.06428e-05</rotorDragCoefficient>
+      <rollingMomentCoefficient>1e-06</rollingMomentCoefficient>
+      <motorSpeedPubTopic>motor_speed/2</motorSpeedPubTopic>
+      <rotorVelocitySlowdownSim>10</rotorVelocitySlowdownSim>
+      <motorType>velocity</motorType>
+    </plugin>
+    <plugin filename="gz-sim-multicopter-motor-model-system" name="gz::sim::systems::MulticopterMotorModel">
+      <jointName>bar_3_joint</jointName>
+      <linkName>prop3</linkName>
+      <turningDirection>ccw</turningDirection>
+      <timeConstantUp>0.000125</timeConstantUp>
+      <timeConstantDown>0.00025</timeConstantDown>
+      <maxRotVelocity>2000.0</maxRotVelocity>
+      <motorConstant>8.54858e-06</motorConstant>
+      <momentConstant>0.016</momentConstant>
+      <commandSubTopic>gazebo/command/motor_speed</commandSubTopic>
+      <motorNumber>2</motorNumber>
+      <rotorDragCoefficient>8.06428e-05</rotorDragCoefficient>
+      <rollingMomentCoefficient>1e-06</rollingMomentCoefficient>
+      <motorSpeedPubTopic>motor_speed/3</motorSpeedPubTopic>
+      <rotorVelocitySlowdownSim>10</rotorVelocitySlowdownSim>
+      <motorType>velocity</motorType>
+    </plugin>
+    <plugin filename="gz-sim-multicopter-motor-model-system" name="gz::sim::systems::MulticopterMotorModel">
+      <jointName>bar_4_joint</jointName>
+      <linkName>prop4</linkName>
+      <turningDirection>cw</turningDirection>
+      <timeConstantUp>0.000125</timeConstantUp>
+      <timeConstantDown>0.00025</timeConstantDown>
+      <maxRotVelocity>2000.0</maxRotVelocity>
+      <motorConstant>8.54858e-06</motorConstant>
+      <momentConstant>0.016</momentConstant>
+      <commandSubTopic>gazebo/command/motor_speed</commandSubTopic>
+      <motorNumber>3</motorNumber>
+      <rotorDragCoefficient>8.06428e-05</rotorDragCoefficient>
+      <rollingMomentCoefficient>1e-06</rollingMomentCoefficient>
+      <motorSpeedPubTopic>motor_speed/4</motorSpeedPubTopic>
+      <rotorVelocitySlowdownSim>10</rotorVelocitySlowdownSim>
+      <motorType>velocity</motorType>
+    </plugin>
+    <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu">
+    </plugin>
+    <plugin filename="gz-sim-altimeter-system" name="gz::sim::systems::Altimeter">
+    </plugin>
+  </gazebo>
+
+  <!-- Altimeter sensor (feeds /altimeter for the control loop) -->
+  <gazebo reference="base_link">
+    <sensor name="altimeter" type="altimeter">
+      <always_on>1</always_on>
+      <update_rate>30</update_rate>
+      <visualize>true</visualize>
+      <topic>altimeter</topic>
+      <altimeter>
+        <vertical_position>
+          <noise type="gaussian"><mean>0.01</mean><stddev>0.02</stddev></noise>
+        </vertical_position>
+        <vertical_velocity>
+          <noise type="gaussian"><mean>0.02</mean><stddev>0.01</stddev></noise>
+        </vertical_velocity>
+      </altimeter>
+    </sensor>
+  </gazebo>
+
+  <!-- ===================== Stereo camera (t265) ===================== -->
+  <joint name="t265_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="t265_link"/>
+    <origin rpy="1.57 0.0 -1.57" xyz="0.25 0.0 0.0"/>
+  </joint>
+
+  <link name="t265_link">
+    <inertial>
+      <mass value="0.0005"/>
+      <origin xyz="0 0 0"/>
+      <inertia ixx="0.0000000708333" iyy="0.000000420833" izz="0.000000483333" ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+    <visual>
+      <geometry><box size="0.1 0.04 0.01"/></geometry>
+      <gazebo>
+        <material>
+          <ambient>0 0 0 1</ambient>
+          <diffuse>0 0 0 1</diffuse>
+          <specular>0 0 0 1</specular>
+        </material>
+      </gazebo>
+    </visual>
+    <collision name="collision">
+      <geometry><box size="0.1 0.04 0.01"/></geometry>
+    </collision>
+  </link>
+
+  <link name="camera_left_link">
+    <inertial>
+      <mass value="0.000125"/>
+      <origin xyz="0 0 0"/>
+      <inertia ixx="0.00000000833333" iyy="0.00000000833333" izz="0.00000000833333" ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+    <visual>
+      <geometry><box size="0.02 0.02 0.02"/></geometry>
+      <gazebo>
+        <material>
+          <ambient>0 0 0 1</ambient>
+          <diffuse>0 0 0 1</diffuse>
+          <specular>0 0 0 1</specular>
+        </material>
+      </gazebo>
+    </visual>
+    <collision name="collision">
+      <geometry><box size="0.02 0.02 0.02"/></geometry>
+    </collision>
+  </link>
+
+  <joint name="camera_left_joint" type="fixed">
+    <parent link="t265_link"/>
+    <child link="camera_left_link"/>
+    <origin rpy="0 1.57 1.57" xyz="-0.03014 0 0"/>
+  </joint>
+
+  <link name="camera_left_optical_link">
+    <inertial>
+      <mass value="0.000125"/>
+      <origin xyz="0 0 0"/>
+      <inertia ixx="0.00000000833333" iyy="0.00000000833333" izz="0.00000000833333" ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+    <visual>
+      <geometry><box size="0.02 0.02 0.02"/></geometry>
+      <gazebo>
+        <material>
+          <ambient>0 0 0 1</ambient>
+          <diffuse>0 0 0 1</diffuse>
+          <specular>0 0 0 1</specular>
+        </material>
+      </gazebo>
+    </visual>
+    <collision name="collision">
+      <geometry><box size="0.02 0.02 0.02"/></geometry>
+    </collision>
+  </link>
+
+  <joint name="camera_left_optical_joint" type="fixed">
+    <parent link="t265_link"/>
+    <child link="camera_left_optical_link"/>
+    <origin rpy="3.14 0 0" xyz="-0.03014 0 0"/>
+  </joint>
+
+  <gazebo reference="camera_left_link">
+    <sensor name="camera_left" type="camera">
+      <camera>
+        <horizontal_fov>1.75</horizontal_fov>
+        <image>
+          <width>640</width>
+          <height>480</height>
+          <format>L8</format>
+        </image>
+        <clip>
+          <near>0.1</near>
+          <far>100</far>
+        </clip>
+        <intrinsic>253.090204 253.090204 0.0 358.540828 194.131092</intrinsic>
+        <camera_info_topic>camera_left/camera_info</camera_info_topic>
+        <optical_frame_id>camera_left_optical_link</optical_frame_id>
+      </camera>
+      <always_on>1</always_on>
+      <update_rate>30</update_rate>
+      <visualize>true</visualize>
+      <topic>camera_left</topic>
+    </sensor>
+  </gazebo>
+
+  <link name="camera_right_link">
+    <inertial>
+      <mass value="0.000125"/>
+      <origin xyz="0 0 0"/>
+      <inertia ixx="0.00000000833333" iyy="0.00000000833333" izz="0.00000000833333" ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+    <visual>
+      <geometry><box size="0.02 0.02 0.02"/></geometry>
+      <gazebo>
+        <material>
+          <ambient>0 0 0 1</ambient>
+          <diffuse>0 0 0 1</diffuse>
+          <specular>0 0 0 1</specular>
+        </material>
+      </gazebo>
+    </visual>
+    <collision name="collision">
+      <geometry><box size="0.02 0.02 0.02"/></geometry>
+    </collision>
+  </link>
+
+  <joint name="camera_right_joint" type="fixed">
+    <parent link="t265_link"/>
+    <child link="camera_right_link"/>
+    <origin rpy="0 1.57 1.57" xyz="0.03014 0 0"/>
+  </joint>
+
+  <link name="camera_right_optical_link">
+    <inertial>
+      <mass value="0.000125"/>
+      <origin xyz="0 0 0"/>
+      <inertia ixx="0.00000000833333" iyy="0.00000000833333" izz="0.00000000833333" ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+    <visual>
+      <geometry><box size="0.02 0.02 0.02"/></geometry>
+      <gazebo>
+        <material>
+          <ambient>0 0 0 1</ambient>
+          <diffuse>0 0 0 1</diffuse>
+          <specular>0 0 0 1</specular>
+        </material>
+      </gazebo>
+    </visual>
+    <collision name="collision">
+      <geometry><box size="0.02 0.02 0.02"/></geometry>
+    </collision>
+  </link>
+
+  <joint name="camera_right_optical_joint" type="fixed">
+    <parent link="t265_link"/>
+    <child link="camera_right_optical_link"/>
+    <origin rpy="3.14 0 0" xyz="0.03014 0 0"/>
+  </joint>
+
+  <gazebo reference="camera_right_link">
+    <sensor name="camera_right" type="camera">
+      <camera>
+        <horizontal_fov>1.75</horizontal_fov>
+        <image>
+          <width>640</width>
+          <height>480</height>
+          <format>L8</format>
+        </image>
+        <clip>
+          <near>0.1</near>
+          <far>100</far>
+        </clip>
+        <intrinsic>253.090204 253.090204 0.0 358.540828 194.131092</intrinsic>
+        <camera_info_topic>camera_right/camera_info</camera_info_topic>
+        <optical_frame_id>camera_right_optical_link</optical_frame_id>
+      </camera>
+      <always_on>1</always_on>
+      <update_rate>30</update_rate>
+      <visualize>true</visualize>
+      <topic>camera_right</topic>
+    </sensor>
+  </gazebo>
+
+  <!-- ===================== IMU (SLAM: /imu -> /bno080/imu) ===================== -->
+  <link name="imu_link">
+    <inertial>
+      <mass value="0.001"/>
+      <origin xyz="0 0 0"/>
+      <inertia ixx="1.67e-10" iyy="1.67e-10" izz="1.67e-10" ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+    <visual>
+      <geometry><box size="0.001 0.001 0.001"/></geometry>
+    </visual>
+    <collision name="collision">
+      <geometry><box size="0.001 0.001 0.001"/></geometry>
+    </collision>
+  </link>
+  <joint name="imu_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="imu_link"/>
+    <origin rpy="0 0 0" xyz="0 0 0.084"/>
+  </joint>
+  <gazebo reference="imu_link">
+    <sensor name="imu_sensor" type="imu">
+      <always_on>1</always_on>
+      <update_rate>100</update_rate>
+      <visualize>true</visualize>
+      <topic>imu</topic>
+      <gz_frame_id>imu_link</gz_frame_id>
+    </sensor>
+  </gazebo>
+
+  <!-- ===================== IMU (control: /imu_control -> /imu_control/data_raw) ===================== -->
+  <link name="imu_control_link">
+    <inertial>
+      <mass value="0.0001"/>
+      <origin xyz="0 0 0"/>
+      <inertia ixx="0.000000016667" iyy="0.000000016667" izz="0.000000016667" ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+    <visual>
+      <geometry><box size="0.001 0.001 0.001"/></geometry>
+    </visual>
+    <collision name="collision">
+      <geometry><box size="0.001 0.001 0.001"/></geometry>
+    </collision>
+  </link>
+  <joint name="imu_control_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="imu_control_link"/>
+    <origin rpy="0 0 0" xyz="0 0 0"/>
+  </joint>
+  <gazebo reference="imu_control_link">
+    <sensor name="imu_control_sensor" type="imu">
+      <always_on>1</always_on>
+      <update_rate>250</update_rate>
+      <topic>imu_control</topic>
+      <gz_frame_id>imu_control_link</gz_frame_id>
+    </sensor>
+  </gazebo>
+
+</robot>

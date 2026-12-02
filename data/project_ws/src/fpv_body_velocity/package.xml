@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2019/package_format3.xsd"?>
+<package format="3">
+  <name>fpv_body_velocity</name>
+  <version>0.0.0</version>
+  <description>Body-frame (forward/right) velocity for the FPV quad without GPS: stamps the IMU covariance for the EKF (imu_ekf_prep_node) and publishes the fused EKF velocity in the body frame on /fpv/body_velocity (body_velocity_node). Same topics in sim (Gazebo) and on the real drone.</description>
+  <maintainer email="bogdan@todo.todo">bogdan</maintainer>
+  <license>Apache-2.0</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>ros_gz_interfaces</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

@@ -44,6 +44,8 @@
 
   <depend>robot_localization</depend>
   <depend>imu_filter_madgwick</depend>
+  <depend>fpv_body_velocity</depend>
+  <depend>bno080</depend>
    	
   <depend>foxglove_bridge</depend>    
 

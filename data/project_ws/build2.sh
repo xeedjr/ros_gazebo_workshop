@@ -17,6 +17,10 @@ rosdep init
 rosdep update
 rosdep install --from-paths src --ignore-src -r -i -y --rosdistro jazzy
 
+# simple_pid has no rosdep key; install it via pip (used by the FPV control nodes).
+# --break-system-packages: the image's Python is PEP-668 externally-managed.
+python3 -m pip install --break-system-packages --quiet simple_pid
+
 source /opt/ros/jazzy/setup.bash
 
 # -DOpenCV_DIR: make from-source rtabmap link the CUDA-enabled OpenCV
@@ -31,4 +35,4 @@ colcon build --cmake-args -DBUILD_TESTING=ON -DOpenCV_DIR=/opt/opencv-cuda/lib/c
 # cannot open shared object file" unless it is exported before launch.
 export LD_LIBRARY_PATH=/opt/opencv-cuda/lib:$LD_LIBRARY_PATH
 
-ros2 launch ros_gz_example_bringup diff_drive.launch.py
+ros2 launch ros_gz_example_bringup fpv.launch.py

@@ -1,0 +1,155 @@
+<robot name="quadcopter" xmlns="http://www.ros.org/wiki/urdf"
+       xmlns:xacro="http://www.ros.org/wiki/xacro"
+       xmlns:gazebo="http://www.ros.org/wiki/gazebo_ros_control">
+
+
+  <gazebo>
+      <plugin
+        filename="ignition-gazebo-thruster-system"
+        name="ignition::gazebo::systems::Thruster">
+        <joint_name>joint_propeller1</joint_name>
+        <thrust_coefficient>0.004422</thrust_coefficient>
+        <fluid_density>1000</fluid_density>
+        <propeller_diameter>0.2</propeller_diameter>
+      </plugin>
+  </gazebo>
+
+  <!-- camera -->
+  <gazebo reference="camera_link">
+    <sensor name="camera" type="camera">
+        <camera>
+        <horizontal_fov>1.047</horizontal_fov>
+        <image>
+            <width>320</width>
+            <height>240</height>
+        </image>
+        <clip>
+            <near>0.1</near>
+            <far>100</far>
+        </clip>
+        </camera>
+        <always_on>1</always_on>
+        <update_rate>30</update_rate>
+        <visualize>true</visualize>
+        <topic>camera</topic>
+    </sensor>
+  </gazebo>
+
+  <!-- Define Materials -->
+  <material name="red">
+    <color rgba="1 0 0 1"/>
+  </material>
+
+  <material name="blue">
+    <color rgba="0 0 1 1"/>
+  </material>
+
+  <material name="grey">
+    <color rgba="0.5 0.5 0.5 1"/>
+  </material>
+
+  <link name="base_link">
+    <visual>
+      <geometry>
+        <box size="0.3 0.3 0.05"/>
+      </geometry>
+      <material name="red"/>
+    </visual>
+    <inertial>
+      <mass value="1.0"/>
+      <origin rpy="0 0 0" xyz="0 0 0"/>
+      <inertia ixx="0.005" ixy="0" ixz="0" iyy="0.005" iyz="0" izz="0.005"/>
+    </inertial>
+    <collision>
+      <geometry>
+        <box size="0.3 0.3 0.05"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <!-- Propeller 1 -->
+  <link name="propeller1">
+    <visual>
+      <geometry>
+        <box size="0.01 0.01 0.01"/>
+      </geometry>
+      <material name="blue"/>
+    </visual>
+    <inertial>
+      <mass value="0.1"/>
+      <origin rpy="0 0 0" xyz="0 0 0"/>
+      <inertia ixx="0.001" ixy="0" ixz="0" iyy="0.001" iyz="0" izz="0.001"/>
+    </inertial>
+    <collision>
+      <geometry>
+        <box size="0.01 0.01 0.01"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="joint_propeller1" type="continuous">
+    <parent link="base_link"/>
+    <child link="propeller1"/>
+    <origin rpy="0 0 0" xyz="0.15 0.15 0.05"/>
+  </joint>
+
+  <!-- Propeller 2 -->
+  <link name="propeller2">
+    <visual>
+      <geometry>
+        <box size="0.01 0.01 0.01"/>
+      </geometry>
+      <material name="blue"/>
+    </visual>
+    <inertial>
+      <mass value="0.1"/>
+      <origin rpy="0 0 0" xyz="0 0 0"/>
+      <inertia ixx="0.001" ixy="0" ixz="0" iyy="0.001" iyz="0" izz="0.001"/>
+    </inertial>
+    <collision>
+      <geometry>
+        <box size="0.01 0.01 0.01"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="joint_propeller2" type="continuous">
+    <parent link="base_link"/>
+    <child link="propeller2"/>
+    <origin rpy="0 0 0" xyz="-0.15 -0.15 0.05"/>
+    <gazebo>
+    <gazebo:plugin name="propeller2_thrust_controller" filename="libgazebo_ros_force.so">
+      <link_name>propeller2</link_name>
+      <force>0 0 10</force> <!-- Adjust force based on your quadcopter -->
+      <torque>0 0 0</torque>
+    </gazebo:plugin>    
+    </gazebo>
+  </joint>
+
+  <!-- Similar definitions for Propellers 3 and 4 -->
+
+  <!-- Camera -->
+  <link name="camera_link">
+    <visual>
+      <geometry>
+        <box size="0.05 0.05 0.05"/>
+      </geometry>
+      <material name="grey"/>
+    </visual>
+    <inertial>
+      <mass value="0.01"/>
+      <origin rpy="0 0 0" xyz="0 0 0"/>
+      <inertia ixx="0.0001" ixy="0" ixz="0" iyy="0.0001" iyz="0" izz="0.0001"/>
+    </inertial>
+    <collision>
+      <geometry>
+        <box size="0.05 0.05 0.05"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="joint_camera" type="fixed">
+     <parent link="base_link"/>
+    <child link="camera_link"/>
+    <origin rpy="0 0 0" xyz="0 0 0.05"/>
+  </joint>
+
+
+</robot>

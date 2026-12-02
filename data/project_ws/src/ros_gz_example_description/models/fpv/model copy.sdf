@@ -1,0 +1,244 @@
+<?xml version="1.0" ?>
+<sdf version="1.8">
+    <model name='vehicle_blue' canonical_link='chassis'>
+        <link name='chassis'>
+            <pose> 0.0 0 0.0 0 0 0</pose>
+
+            <inertial> <!--inertial properties of the link mass, inertia matix-->
+                <mass>1.14395</mass>
+                <inertia>
+                    <ixx>0.095329</ixx>
+                    <ixy>0</ixy>
+                    <ixz>0</ixz>
+                    <iyy>0.381317</iyy>
+                    <iyz>0</iyz>
+                    <izz>0.476646</izz>
+                </inertia>
+            </inertial>
+            <visual name='visual'>
+                <geometry>
+                    <box>
+                        <size>0.5 0.5 0.1</size>
+                    </box>
+                </geometry>
+                <!--let's add color to our link-->
+                <material>
+                    <ambient>0.0 0.0 1.0 1</ambient>
+                    <diffuse>0.0 0.0 1.0 1</diffuse>
+                    <specular>0.0 0.0 1.0 1</specular>
+                </material>
+            </visual>
+            <collision name='collision'>
+                <geometry>
+                    <box>
+                        <size>0.5 0.5 0.1</size>
+                    </box>
+                </geometry>
+            </collision>
+
+            <sensor name="altimeter" type="altimeter">
+                <always_on>1</always_on>
+                <update_rate>30</update_rate>
+                <visualize>true</visualize>
+                <topic>altimeter</topic>
+                <enable_metrics>true</enable_metrics>
+                <altimeter>
+                    <vertical_position>
+                    <noise type="gaussian">
+                        <mean>0.1</mean>
+                        <stddev>0.2</stddev>
+                    </noise>
+                    </vertical_position>
+                    <vertical_velocity>
+                    <noise type="gaussian">
+                        <mean>0.2</mean>
+                        <stddev>0.1</stddev>
+                    </noise>
+                    </vertical_velocity>
+                </altimeter>
+                <plugin
+                    filename="libignition-gazebo-altimeter-system.so"
+                    name="ignition::gazebo::systems::Altimeter">
+                </plugin>
+            </sensor>
+            <sensor name="imu_sensor" type="imu">
+                <always_on>1</always_on>
+                <update_rate>250</update_rate>
+                <topic>imu</topic>
+                <plugin filename="libignition-gazebo-imu-system.so" name="ignition::gazebo::systems::Imu">
+                </plugin>
+            </sensor>
+        </link>
+
+        <link name="link_camera">
+            <pose>0.25 0.0 0.1 0 0 0</pose>
+            <inertial>
+                <mass>0.1</mass>
+                <inertia>
+                    <ixx>0.000166667</ixx>
+                    <iyy>0.000166667</iyy>
+                    <izz>0.000166667</izz>
+                </inertia>
+            </inertial>
+            <collision name="collision">
+                <geometry>
+                    <box>
+                        <size>0.1 0.1 0.1</size>
+                    </box>
+                </geometry>
+            </collision>
+            <visual name="visual">
+                <geometry>
+                    <box>
+                        <size>0.1 0.1 0.1</size>
+                    </box>
+                </geometry>
+            </visual>
+            <sensor name="camera" type="camera">
+                <camera>
+                    <horizontal_fov>1.047</horizontal_fov>
+                    <image>
+                        <width>320</width>
+                        <height>240</height>
+                    </image>
+                    <clip>
+                        <near>0.1</near>
+                        <far>100</far>
+                    </clip>
+                </camera>
+                <always_on>1</always_on>
+                <update_rate>30</update_rate>
+                <visualize>true</visualize>
+                <topic>camera</topic>
+            </sensor>
+        </link>
+        <joint name="bar_5_joint" type="fixed">
+            <parent>chassis</parent>
+            <child>link_camera</child>
+            <pose>0 0 0 0 0 0</pose>
+            <axis>
+            <xyz>0 0 1</xyz>
+            </axis>
+        </joint>
+
+        <link name='prop1'>
+            <pose> 0.25 0.25 0.1 0 0 0</pose>
+
+            <visual name='visual'>
+                <geometry>
+                    <box>
+                        <size>0.1 0.1 0.1</size>
+                    </box>
+                </geometry>
+                <inertial> <!--inertial properties of the link mass, inertia matix-->
+                    <mass>0.1</mass>
+                </inertial>
+                <!--let's add color to our link-->
+                <material>
+                    <ambient>1.0 0.0 0.0 1</ambient>
+                    <diffuse>1.0 0.0 0.0 1</diffuse>
+                    <specular>1.0 0.0 0.0 1</specular>
+                </material>
+            </visual>
+        </link>
+        <link name='prop2'>
+            <pose> -0.25 -0.25 0.1 0 0 0</pose>
+
+            <visual name='visual'>
+                <geometry>
+                    <box>
+                        <size>0.1 0.1 0.1</size>
+                    </box>
+                </geometry>
+                <inertial> <!--inertial properties of the link mass, inertia matix-->
+                    <mass>0.1</mass>
+                </inertial>
+                <!--let's add color to our link-->
+                <material>
+                    <ambient>0.0 1.0 0.0 1</ambient>
+                    <diffuse>0.0 1.0 0.0 1</diffuse>
+                    <specular>0.0 1.0 0.0 1</specular>
+                </material>
+            </visual>
+        </link>
+        <link name='prop3'>
+            <pose> 0.25 -0.25 0.1 0 0 0</pose>
+
+            <visual name='visual'>
+                <geometry>
+                    <box>
+                        <size>0.1 0.1 0.1</size>
+                    </box>
+                </geometry>
+                <inertial> <!--inertial properties of the link mass, inertia matix-->
+                    <mass>0.1</mass>
+                </inertial>
+                <!--let's add color to our link-->
+                <material>
+                    <ambient>1.0 0.0 0.0 1</ambient>
+                    <diffuse>1.0 0.0 0.0 1</diffuse>
+                    <specular>1.0 0.0 0.0 1</specular>
+                </material>
+            </visual>
+        </link>
+        <link name='prop4'>
+            <pose> -0.25 0.25 0.1 0 0 0</pose>
+
+            <visual name='visual'>
+                <geometry>
+                    <box>
+                        <size>0.1 0.1 0.1</size>
+                    </box>
+                </geometry>
+                <inertial> <!--inertial properties of the link mass, inertia matix-->
+                    <mass>0.1</mass>
+                </inertial>
+                <!--let's add color to our link-->
+                <material>
+                    <ambient>0.0 1.0 0.0 1</ambient>
+                    <diffuse>0.0 1.0 0.0 1</diffuse>
+                    <specular>0.0 1.0 0.0 1</specular>
+                </material>
+            </visual>
+        </link>
+
+        <joint name="bar_1_joint" type="fixed">
+            <parent>chassis</parent>
+            <child>prop1</child>
+            <pose>0 0 0 0 0 0</pose>
+            <axis>
+            <xyz>0 0 1</xyz>
+            </axis>
+        </joint>
+        <joint name="bar_2_joint" type="fixed">
+            <parent>chassis</parent>
+            <child>prop2</child>
+            <pose>0 0 0 0 0 0</pose>
+            <axis>
+            <xyz>0 0 1</xyz>
+            </axis>
+        </joint>
+        <joint name="bar_3_joint" type="fixed">
+            <parent>chassis</parent>
+            <child>prop3</child>
+            <pose>0 0 0 0 0 0</pose>
+            <axis>
+            <xyz>0 0 1</xyz>
+            </axis>
+        </joint>
+        <joint name="bar_4_joint" type="fixed">
+            <parent>chassis</parent>
+            <child>prop4</child>
+            <pose>0 0 0 0 0 0</pose>
+            <axis>
+            <xyz>0 0 1</xyz>
+            </axis>
+        </joint>
+
+      <plugin
+        filename="libignition-gazebo-apply-joint-force-system"
+        name="ignition::gazebo::systems::ApplyJointForce">
+        <joint_name>bar_4_joint</joint_name>
+      </plugin>
+    </model>
+</sdf>
