@@ -17,9 +17,11 @@
 # Replaces the diff_drive ground robot with the FPV drone:
 #   - model : ros_gz_example_description/models/fpv (xacro: quad body + 4 motors
 #             + t265 stereo camera + IMU + altimeter)
-#   - world : ros_gz_example_gazebo/worlds/fpv.sdf
+#   - world : ros_gz_example_gazebo/worlds/fpv_aruco/fpv_aruco.sdf
+#             (1000 unique ArUco-style textured cubes, no collisions,
+#              for RTAB-Map odometry/SLAM testing)
 #   - bridge: ros_gz_example_bringup/config/ros_gz_fpv_bridge.yaml (SLAM + control)
-#   - control: joy -> rc_joy_tx12_node (/rc_input) -> auto_control_node
+#   - control: joy -> rc_joy_tx12_node (/rc_input) -> velocity_control_node
 #              (/rc_input_corrected) -> fpv_controll (motor speeds)
 # The RTAB-Map stereo SLAM pipeline is carried over unchanged from
 # diff_drive.launch.py: the FPV publishes the same camera_left/
@@ -78,7 +80,8 @@ def generate_launch_description():
             launch_arguments={'gz_args': PathJoinSubstitution([
                 pkg_project_gazebo,
                 'worlds',
-                'fpv.sdf'
+                'fpv_aruco',
+                'fpv_aruco.sdf'
             ])}.items(),
         )
 
@@ -107,8 +110,11 @@ def generate_launch_description():
         )
 
         # ---- FPV RC / attitude control stack ----
-        # Manual (default): joystick -> rc_joy_tx12 (/rc_input) -> auto_control
-        #   (/rc_input_corrected) -> fpv_controll (motor speeds).
+        # Manual (default): joystick -> rc_joy_tx12 (/rc_input) ->
+        #   velocity_control_node (/rc_input_corrected) -> fpv_controll (motor
+        #   speeds). velocity_control_node adds velocity/position HOLD (switchB)
+        #   on top of the manual pass-through, using the EKF body-frame velocity
+        #   /fpv/body_velocity for stabilisation.
         # Autonomous (autonomous:=true): fpv_nav2_bridge reads Nav2 /cmd_vel_nav
         #   and publishes /rc_input_corrected directly (the RC nodes are skipped
         #   so there is a single publisher on that channel).
@@ -135,10 +141,15 @@ def generate_launch_description():
             condition=IfCondition(LaunchConfiguration('virtual_joy')),
         )
 
-        auto_control_node = Node(
-            package='auto_control',
-            executable='auto_control_node',
-            name='auto_control_node',
+        # Velocity + position hold controller: /rc_input (+ optional /fpv/cmd_vel)
+        # -> /rc_input_corrected. MANUAL (switchB off) = RC pass-through; HOLD
+        # (switchB on) = relative velocity/position hold using the EKF
+        # body-frame velocity (/fpv/body_velocity) for stabilisation.
+        velocity_control_node = Node(
+            package='fpv_velocity_control',
+            executable='velocity_control',
+            name='velocity_control_node',
+            parameters=[{'use_sim_time': use_sim_time}],
             condition=UnlessCondition(LaunchConfiguration('autonomous')),
         )
 
@@ -408,7 +419,7 @@ def generate_launch_description():
                     joy,
                     virtual_joy_node,
                     rc_joy_node,
-                    auto_control_node,
+                    velocity_control_node,
                     # autonomous nav -> control bridge (only when autonomous:=true)
                     fpv_nav2_bridge,
                     # attitude/motor controller (always on)
@@ -511,7 +522,8 @@ print("Gazebo auto_play: done" if done else "Gazebo auto_play: could not resume 
                                     description='Automatically resume/play the simulator on startup.'),
                 DeclareLaunchArgument('autonomous', default_value='false',
                                      description='true: drive the drone from Nav2 /cmd_vel_nav (fpv_nav2_bridge); '
-                                                'false (default): manual RC via joystick + auto_control.'),
+                                                 'false (default): manual RC via joystick + velocity_control_node '
+                                                 '(MANUAL pass-through / HOLD velocity+position).'),
                 DeclareLaunchArgument('virtual_joy', default_value='true',
                                      description='Open the GUI virtual joystick (rc_virtual_joy_node) that publishes '
                                                 'Joy on /joy. Set false when using the real HW stick.'),
