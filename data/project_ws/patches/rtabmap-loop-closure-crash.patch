@@ -1,0 +1,37 @@
+--- a/corelib/src/Rtabmap.cpp
++++ b/corelib/src/Rtabmap.cpp
+@@ -4287,18 +4287,24 @@
+ 					// Loop closure transform
+ 					UASSERT(sLoop);
+ 					std::multimap<int, Link>::const_iterator loopIter =  sLoop->getLinks().find(signature->id());
+-					UASSERT(loopIter!=sLoop->getLinks().end());
+-					UINFO("Set loop closure transform = %s", loopIter->second.transform().prettyPrint().c_str());
+-					statistics_.setLoopClosureTransform(loopIter->second.transform());
++					// loop-closure-rejection-crash-fix: the loop closure may have just been rejected or removed during
++					// graph optimization, so its link no longer exists in sLoop->getLinks().
++					// Guard the lookup instead of asserting, so a rejected loop closure skips
++					// these statistics instead of aborting the whole node.
++					if(loopIter!=sLoop->getLinks().end())
++					{
++						UINFO("Set loop closure transform = %s", loopIter->second.transform().prettyPrint().c_str());
++						statistics_.setLoopClosureTransform(loopIter->second.transform());
+ 
+-					statistics_.addStatistic(Statistics::kLoopVisual_words(), sLoop->getWords().size());
++						statistics_.addStatistic(Statistics::kLoopVisual_words(), sLoop->getWords().size());
+ 
+-					// if ground truth exists, compute localization error
+-					if(!sLoop->getGroundTruthPose().isNull() && !signature->getGroundTruthPose().isNull())
+-					{
+-						Transform transformGT = sLoop->getGroundTruthPose().inverse() * signature->getGroundTruthPose();
+-						statistics_.addStatistic(Statistics::kGtLocalization_linear_error(), loopIter->second.transform().getDistance(transformGT));
+-						statistics_.addStatistic(Statistics::kGtLocalization_angular_error(), loopIter->second.transform().getAngle(transformGT)*180/M_PI);
++						// if ground truth exists, compute localization error
++						if(!sLoop->getGroundTruthPose().isNull() && !signature->getGroundTruthPose().isNull())
++						{
++							Transform transformGT = sLoop->getGroundTruthPose().inverse() * signature->getGroundTruthPose();
++							statistics_.addStatistic(Statistics::kGtLocalization_linear_error(), loopIter->second.transform().getDistance(transformGT));
++							statistics_.addStatistic(Statistics::kGtLocalization_angular_error(), loopIter->second.transform().getAngle(transformGT)*180/M_PI);
++						}
+ 					}
+ 				}
+ 

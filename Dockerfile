@@ -151,6 +151,53 @@ RUN pip3 install --break-system-packages -U rosdep colcon-common-extensions
 
 RUN pip3 install --break-system-packages -U RPI.GPIO adafruit-circuitpython-bno08x adafruit-circuitpython-busdevice
 
+# --- ArduPilot SITL + ArduPilot Gazebo plugin deps --------------------------
+# Gstreamer dev + runtime: ardupilot_gazebo's GstCameraPlugin needs the
+# gstreamer dev headers at build time (pkg_check_modules GST REQUIRED). The
+# runtime plugins are installed too so the plugin is usable if ever enabled.
+# rosdep resolves all of these via #apt, but baking them into the image keeps
+# the ardupilot_gazebo build self-contained and makes rosdep a no-op at start.
+RUN apt update && apt install -y --no-install-recommends \
+    libgstreamer1.0-dev \
+    libgstreamer-plugins-base1.0-dev \
+    gstreamer1.0-plugins-bad \
+    gstreamer1.0-plugins-ugly \
+    gstreamer1.0-libav \
+    gstreamer1.0-gl && \
+    apt clean && rm -rf /var/lib/apt/lists/*
+
+# Python deps for the ArduPilot SITL stack. Installed BEFORE the ArduPilot
+# build because pexpect is required there:
+#  - pexpect: imported at top level by Tools/AP_Periph/wscript (waf loads every
+#    wscript during build setup and sys.exit(1)s if it is missing), and by
+#    Tools/autotest/sim_vehicle.py (via pysim.util) at launch time.
+#  - ptyprocess: pexpect's required runtime dependency (pexpect.spawn imports
+#    it). Listed explicitly because --no-deps would skip it, making
+#    `import pexpect` raise ModuleNotFoundError and abort the waf build.
+#  - pymavlink (+ minimal deps): for the fpv_ardupilot mavlink_cmd_node.
+#    --no-deps so mavproxy is NOT pulled in (it fails to import without its
+#    full dep tree); MAVProxy is intentionally absent from the image. For a
+#    manual GCS: stop mavlink_cmd_node (mavlink_node:=false), then
+#    pip3 install --break-system-packages mavproxy and run mavproxy.py.
+RUN pip3 install --break-system-packages --no-deps \
+        pexpect ptyprocess pymavlink pyserial defusedxml pynmeagps packaging
+
+# ArduPilot Copter-4.7.3 (SITL board), cloned with submodules (shallow) and
+# built with waf. The flight-controller binary lands at
+# /root/ardupilot/build/sitl/bin/arducopter and is launched by
+# ardupilot.launch.py via Tools/autotest/sim_vehicle.py
+# (-f gazebo-iris --model JSON --no-mavproxy). SITL uses the JSON FDM
+# (state JSON <-> servo packets) through the vendored ArduPilotPlugin, and its
+# serial0 MAVLink stream is tcp:127.0.0.1:5760 (single client; the
+# fpv_ardupilot mavlink_cmd_node is that client).
+RUN git clone --recurse-submodules --shallow-submodules --depth 1 \
+        --branch Copter-4.7.3 https://github.com/ArduPilot/ardupilot.git /root/ardupilot && \
+    cd /root/ardupilot && \
+    ./waf configure --board sitl && \
+    ./waf copter -j"$(nproc)" && \
+    test -x build/sitl/bin/arducopter && \
+    echo "ArduPilot SITL build OK"
+
 # Environment setup
 RUN echo 'source /opt/ros/jazzy/setup.bash' >> ~/.bashrc
 

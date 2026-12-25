@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.ros.org/schema/package_format3.xsd"?>
+<package format="3">
+  <name>fpv_ardupilot</name>
+  <version>0.1.0</version>
+  <description>
+    MAVLink bridge nodes for the ArduPilot SITL FPV stack:
+    mavlink_cmd_node (high-level commands + joystick RC override) and
+    rtabmap_gps_node (RTAB-Map map position -> NED pose for SITL GPS
+    injection, Phase 2).
+  </description>
+  <maintainer email="bogdan@todo.todo">bogdan</maintainer>
+  <license>Apache-2.0</license>
+
+  <depend>rclpy</depend>
+  <depend>std_msgs</depend>
+  <depend>std_srvs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>tf2_ros</depend>
+
+  <!-- pymavlink is installed via pip in the Docker image (see Dockerfile);
+       it is not a rosdep key and must not be listed as a dependency here. -->
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

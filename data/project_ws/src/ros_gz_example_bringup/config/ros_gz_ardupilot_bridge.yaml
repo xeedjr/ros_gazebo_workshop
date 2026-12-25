@@ -1,0 +1,55 @@
+---
+# Merged Gazebo <-> ROS bridge for the ArduPilot FPV stack (ardupilot.launch.py).
+#
+# SLAM side (feeds the existing RTAB-Map stereo pipeline, same topics as the
+# diff_drive/fpv bots so nothing downstream changes):
+#   camera_left/right  -> /stereo/stereo_camera/{left,right}/image_raw_raw (+camera_info_raw)
+#   iris IMU           -> /bno080/imu  (-> madgwick -> /imu/data -> rtabmap)
+#     The iris_fpv IMU sensor has NO explicit <topic> (required so the
+#     ArduPilotPlugin subscribes to it), so gz publishes it under the scoped
+#     entity path: /world/demo/model/iris_fpv/link/imu_link/sensor/imu_sensor/imu
+#
+# Control side: RETIRED. Motors are driven by ArduPilot SITL over the JSON FDM
+# (ArduPilotPlugin), not by ROS; the old imu_control/altimeter/motor_speed
+# entries are gone. RC input goes /joy -> mavlink_cmd_node -> RC_CHANNELS_OVERRIDE.
+#
+# Phase 2 (RTAB-Map -> SITL GPS): rtabmap_gps_node publishes the home-relative
+# NED pose on /rtabmap_gps/ned; the plugin (use_external_position:=true)
+# consumes it on /external_position and reports it to SITL as the GPS position.
+- ros_topic_name: "/clock"
+  gz_topic_name: "/clock"
+  ros_type_name: "rosgraph_msgs/msg/Clock"
+  gz_type_name: "gz.msgs.Clock"
+  direction: GZ_TO_ROS
+- ros_topic_name: "/stereo/stereo_camera/left/image_raw_raw"
+  gz_topic_name: "/camera_left"
+  ros_type_name: "sensor_msgs/msg/Image"
+  gz_type_name: "gz.msgs.Image"
+  direction: GZ_TO_ROS
+- ros_topic_name: "/stereo/stereo_camera/right/image_raw_raw"
+  gz_topic_name: "/camera_right"
+  ros_type_name: "sensor_msgs/msg/Image"
+  gz_type_name: "gz.msgs.Image"
+  direction: GZ_TO_ROS
+- ros_topic_name: "/stereo/stereo_camera/left/camera_info_raw"
+  gz_topic_name: "/camera_left/camera_info"
+  ros_type_name: "sensor_msgs/msg/CameraInfo"
+  gz_type_name: "gz.msgs.CameraInfo"
+  direction: GZ_TO_ROS
+- ros_topic_name: "/stereo/stereo_camera/right/camera_info_raw"
+  gz_topic_name: "/camera_right/camera_info"
+  ros_type_name: "sensor_msgs/msg/CameraInfo"
+  gz_type_name: "gz.msgs.CameraInfo"
+  direction: GZ_TO_ROS
+- ros_topic_name: "/bno080/imu"
+  gz_topic_name: "/world/demo/model/iris_fpv/link/imu_link/sensor/imu_sensor/imu"
+  ros_type_name: "sensor_msgs/msg/Imu"
+  gz_type_name: "gz.msgs.IMU"
+  direction: GZ_TO_ROS
+# Phase 2: home-relative NED pose (geometry_msgs/Pose) -> gz topic consumed by
+# the ArduPilotPlugin's external-position input. Enable with rtabmap_gps:=true.
+- ros_topic_name: "/rtabmap_gps/ned"
+  gz_topic_name: "/external_position"
+  ros_type_name: "geometry_msgs/msg/Pose"
+  gz_type_name: "gz.msgs.Pose"
+  direction: ROS_TO_GZ

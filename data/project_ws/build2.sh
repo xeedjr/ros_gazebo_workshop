@@ -11,6 +11,23 @@ if [ ! -d src/rtabmap_ros ]; then
     git clone --depth 1 --branch 0.23.13-jazzy https://github.com/introlab/rtabmap_ros.git src/rtabmap_ros
 fi
 
+# Local fix: rtabmap aborts (UASSERT "loopIter!=sLoop->getLinks().end()") when a
+# loop closure is rejected during graph optimization and its link is removed from
+# the loop. Guard the lookup so a rejected loop closure skips the statistics
+# instead of crashing the whole node. Idempotent: only applied when the source is
+# still pristine (marker comment absent), e.g. after a fresh re-clone of rtabmap.
+RTABMAP_CPP=src/rtabmap/corelib/src/Rtabmap.cpp
+RTABMAP_PATCH=patches/rtabmap-loop-closure-crash.patch
+if [ -f "$RTABMAP_CPP" ] && [ -f "$RTABMAP_PATCH" ]; then
+    if grep -q "loop-closure-rejection-crash-fix" "$RTABMAP_CPP"; then
+        echo "[build2] rtabmap loop-closure crash fix: already applied"
+    else
+        echo "[build2] applying rtabmap loop-closure crash fix..."
+        ( cd src/rtabmap && patch -p1 -f --no-backup-if-mismatch < "../../$RTABMAP_PATCH" ) \
+            || echo "[build2] WARNING: could not apply $RTABMAP_PATCH; rtabmap may abort on rejected loop closures"
+    fi
+fi
+
 apt update
 source /opt/ros/jazzy/setup.bash
 rosdep init
@@ -35,4 +52,13 @@ colcon build --cmake-args -DBUILD_TESTING=ON -DOpenCV_DIR=/opt/opencv-cuda/lib/c
 # cannot open shared object file" unless it is exported before launch.
 export LD_LIBRARY_PATH=/opt/opencv-cuda/lib:$LD_LIBRARY_PATH
 
-ros2 launch ros_gz_example_bringup fpv.launch.py
+# ArduPilot SITL FPV bringup. Defaults = Phase 1 (SITL flight control +
+# RTAB-Map SLAM). Pass launch args to opt into more, e.g.:
+#   rtabmap_gps:=true   Phase 2: inject RTAB-Map map position as SITL GPS
+#   mavlink_node:=false free TCP 5760 for a manual MAVProxy GCS
+#   virtual_joy:=false  fly from the real HW stick instead of the GUI joy
+# Launch args can also be given via the SIM_LAUNCH_ARGS environment variable
+# (word-split); compose.sim.yaml defaults it to rtabmap_gps:=true so the
+# normal entrypoint runs Phase 2 (SLAM position as SITL GPS). Disable with:
+#   SIM_LAUNCH_ARGS="" ./start_sim.sh
+ros2 launch ros_gz_example_bringup ardupilot.launch.py ${SIM_LAUNCH_ARGS:-} "$@"

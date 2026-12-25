@@ -24,6 +24,11 @@ services:
     environment:
       - IS_SIM=True
       - DISPLAY
+      # Extra args for ardupilot.launch.py (consumed by build2.sh). Defaults
+      # to Phase 2: RTAB-Map SLAM position injected as the SITL GPS
+      # (rtabmap_gps:=true). Override/disable from the host, e.g.:
+      #   SIM_LAUNCH_ARGS="" ./start_sim.sh
+      - SIM_LAUNCH_ARGS=${SIM_LAUNCH_ARGS-rtabmap_gps:=true}
     volumes:
       - ./data:/root/data
       - /dev/input:/dev/input
