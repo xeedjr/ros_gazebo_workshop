@@ -34,6 +34,14 @@
 # Phase 2 (RTAB-Map -> SITL GPS): launch with rtabmap_gps:=true to also start
 # rtabmap_gps_node (bridges the home-relative NED pose to the plugin's
 # external-position input; requires the Phase-2 plugin patch).
+#
+# Phase 3 (Nav2 autonomous navigation): on by default (nav2:=true). Starts the
+# Nav2 stack (Navfn planner + Omni MPPI controller + behavior tree) consuming
+# RTAB-Map's /map occupancy grid, and nav_goal_node. mavlink_cmd_node bridges
+# Nav2's /cmd_vel_smoothed to ArduPilot GUIDED velocity setpoints. Fly with:
+#   ros2 topic pub --once /nav/goal geometry_msgs/msg/PoseStamped \
+#     "{header: {frame_id: map}, pose: {position: {x: 3.0, y: 1.0, z: 2.0}}}"
+# (z = altitude AGL; the node arms, climbs, navigates, then holds in LOITER).
 
 import os
 
@@ -155,6 +163,55 @@ def generate_launch_description():
         output='screen',
         parameters=[{'use_sim_time': use_sim_time}],
         condition=IfCondition(LaunchConfiguration('rtabmap_gps')),
+    )
+
+    # ---- Nav2 3-D navigation (Phase 3) ----
+    # Started after RTAB-Map (t=60s) so the map -> odom -> base_link TF tree and
+    # the /map occupancy grid exist first. The global costmap's static layer
+    # subscribes to /map (QoS RELIABLE + TRANSIENT_LOCAL); no map_server is used.
+    # MPPI runs the Omni (holonomic) motion model; velocity_smoother publishes
+    # /cmd_vel_smoothed, which mavlink_cmd_node bridges to ArduPilot GUIDED
+    # SET_POSITION_TARGET_LOCAL_NED (BODY_NED velocity) setpoints. nav_goal_node
+    # turns a single /nav/goal pose into a full arm -> takeoff -> NavigateToPose
+    # -> hold/land sequence. Disable everything with nav2:=false.
+    nav2 = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(get_package_share_directory('nav2_bringup'), 'launch', 'bringup_launch.py')),
+        launch_arguments={
+            'params_file': os.path.join(pkg_project_bringup, 'config', 'nav2_params_fpv.yaml'),
+            # No static map: the global costmap consumes the occupancy grid that
+            # RTAB-Map publishes on /map.
+            'map': '',
+            'use_sim_time': str(use_sim_time),
+            'slam': 'False',
+            # Disable Nav2's AMCL and the static map_server: RTAB-Map provides
+            # localization via its map -> odom -> base_link TF tree and /odom.
+            'use_localization': 'False',
+            'use_composition': 'False',
+        }.items(),
+        condition=IfCondition(LaunchConfiguration('nav2')),
+    )
+
+    # nav2's lifecycle_manager (autostart) hardcodes collision_monitor and stalls
+    # on it, so the lifecycle transitions are driven explicitly (same safety net
+    # as the diff-drive stack). The script is node-name based and robot-agnostic.
+    nav2_lifecycle_script = os.path.join(
+        pkg_project_bringup, 'launch', 'activate_nav2_lifecycle.sh')
+    nav2_lifecycle = ExecuteProcess(
+        cmd=['bash', nav2_lifecycle_script],
+        output='screen',
+        condition=IfCondition(LaunchConfiguration('nav2')),
+    )
+
+    # Goal orchestrator: /nav/goal (PoseStamped, frame map) -> arm -> takeoff to
+    # the goal altitude -> GUIDED -> Nav2 NavigateToPose -> LOITER hold (or land).
+    nav_goal = Node(
+        package='fpv_ardupilot',
+        executable='nav_goal_node',
+        name='nav_goal_node',
+        output='screen',
+        parameters=[{'use_sim_time': use_sim_time}],
+        condition=IfCondition(LaunchConfiguration('nav2')),
     )
 
     # ---- SLAM stack (unchanged from the fpv bringup) ----
@@ -366,6 +423,18 @@ print("Gazebo auto_play: done" if done else "Gazebo auto_play: could not resume 
         ]
     )
 
+    # Nav2 stack (t=60s) so RTAB-Map's map frame + /map grid are up first.
+    delayed_nav2_actions = TimerAction(
+        period=60.0,
+        actions=[nav2, nav_goal],
+    )
+    # Lifecycle activation (t=75s): drive the Nav2 node transitions explicitly
+    # (the lifecycle_manager autostart stalls on collision_monitor).
+    delayed_nav2_lifecycle = TimerAction(
+        period=75.0,
+        actions=[nav2_lifecycle],
+    )
+
     return LaunchDescription([
         DeclareLaunchArgument('rviz', default_value='true',
                             description='Open RViz.'),
@@ -380,6 +449,11 @@ print("Gazebo auto_play: done" if done else "Gazebo auto_play: could not resume 
         DeclareLaunchArgument('rtabmap_gps', default_value='false',
                             description='Phase 2: start rtabmap_gps_node and enable the plugin '
                                         'external-position input (use_external_position:=true).'),
+        DeclareLaunchArgument('nav2', default_value='true',
+                            description='Phase 3: start the Nav2 3-D navigation stack (planner + Omni '
+                                        'MPPI controller consuming RTAB-Map /map) plus nav_goal_node. '
+                                        'Publish a PoseStamped on /nav/goal (frame map) for autonomous '
+                                        'arm -> takeoff -> navigate -> hold. Set false to disable.'),
         *gz_env,
         gz_sim,
         bridge,
@@ -390,4 +464,6 @@ print("Gazebo auto_play: done" if done else "Gazebo auto_play: could not resume 
         gz_auto_play,
         delayed_control_actions,
         delayed_actions,
+        delayed_nav2_actions,
+        delayed_nav2_lifecycle,
     ])

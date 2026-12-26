@@ -24,6 +24,7 @@ setup(
         'console_scripts': [
             'mavlink_cmd_node = fpv_ardupilot.mavlink_cmd_node:main',
             'rtabmap_gps_node = fpv_ardupilot.rtabmap_gps_node:main',
+            'nav_goal_node = fpv_ardupilot.nav_goal_node:main',
         ],
     },
 )

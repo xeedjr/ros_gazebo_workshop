@@ -18,6 +18,9 @@
   <depend>sensor_msgs</depend>
   <depend>geometry_msgs</depend>
   <depend>tf2_ros</depend>
+  <!-- nav_goal_node: Nav2 NavigateToPose action client + goal status -->
+  <depend>nav2_msgs</depend>
+  <depend>action_msgs</depend>
 
   <!-- pymavlink is installed via pip in the Docker image (see Dockerfile);
        it is not a rosdep key and must not be listed as a dependency here. -->
