@@ -438,6 +438,55 @@
     </sensor>
   </gazebo>
 
+  <!-- ===================== Forward light projectors ===================== -->
+  <!-- Two spot lights flanking the t265 stereo camera (left = +y, right = -y),
+       both aimed along +x, the airframe forward axis (same direction the stereo
+       cameras look) with a 160-degree-wide outer cone (inner 80 deg). Injected on base_link (unrotated) so <direction>1 0 0</direction>
+       is body-forward and the projectors yaw with the drone. A bare light has no
+       <visual>/<collision>, so no geometry can appear in the camera_left/right
+       images. cast_shadows off + modest intensity/range so they add light ahead
+       without blowing out the grayscale stereo feed RTAB-Map consumes. -->
+  <gazebo reference="base_link">
+    <light name="front_light_left" type="spot">
+      <pose>0.25 0.07 0 0 0 0</pose>
+      <cast_shadows>false</cast_shadows>
+      <intensity>8</intensity>
+      <diffuse>1 1 1 1</diffuse>
+      <specular>1 1 1 1</specular>
+      <attenuation>
+        <range>10</range>
+        <constant>0.8</constant>
+        <linear>0.1</linear>
+        <quadratic>0.02</quadratic>
+      </attenuation>
+      <direction>1 0 0</direction>
+      <spot>
+        <inner_angle>1.3963</inner_angle>
+        <outer_angle>2.7925</outer_angle>
+        <falloff>1.0</falloff>
+      </spot>
+    </light>
+    <light name="front_light_right" type="spot">
+      <pose>0.25 -0.07 0 0 0 0</pose>
+      <cast_shadows>false</cast_shadows>
+      <intensity>8</intensity>
+      <diffuse>1 1 1 1</diffuse>
+      <specular>1 1 1 1</specular>
+      <attenuation>
+        <range>10</range>
+        <constant>0.8</constant>
+        <linear>0.1</linear>
+        <quadratic>0.02</quadratic>
+      </attenuation>
+      <direction>1 0 0</direction>
+      <spot>
+        <inner_angle>1.3963</inner_angle>
+        <outer_angle>2.7925</outer_angle>
+        <falloff>1.0</falloff>
+      </spot>
+    </light>
+  </gazebo>
+
   <!-- ===================== Gazebo plugins ===================== -->
   <!-- Copied from ardupilot_gazebo/models/iris_with_ardupilot. gz-sim resolves
        plugin entity names as a scope path relative to the model (the model's own
