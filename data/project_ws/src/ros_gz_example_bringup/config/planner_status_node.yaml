@@ -1,0 +1,40 @@
+# ============================================================================
+# planner_status_node -- planner/nav status as RViz text markers
+# ============================================================================
+# Aggregates /nav/status (from nav_goal_node) + liveness of the goal-chain
+# nodes into TEXT_VIEW_FACING markers on /planner_status, rendered by the
+# "Planner Status" MarkerArray display in fpv.rviz (RViz has no native text
+# display). Colours: red = failure/unavailable, green = arrived/online,
+# yellow = in progress, grey = idle/no data.
+#
+# Parameters are read ONCE at node startup. After editing, restart the
+# simulation (build2.sh rebuilds and relaunches on container start).
+#
+# Started by ardupilot.launch.py when nav2_3d:=true at t=60 s.
+
+planner_status_node:
+  ros__parameters:
+    # Status text input (std_msgs/String from nav_goal_node).
+    status_topic: "/nav/status"
+
+    # Marker output (visualization_msgs/MarkerArray), rendered by fpv.rviz.
+    marker_topic: "/planner_status"
+
+    # Nodes whose liveness is monitored (existence in the ROS graph --
+    # Jazzy's rclcpp_action exposes no action topic endpoints); a missing
+    # node shows as OFFLINE (red).
+    planner_node: "path_planner_3d"
+    goal_node: "nav_goal_node"
+
+    # Marker republish rate [Hz].
+    update_rate: 2.0
+
+    # Marker placement:
+    text_height: 0.25          # text marker height [m]
+    follow_robot: true         # follow the drone via TF (false = fixed spot)
+    fixed_frame: "map"         # frame the marker lives in
+    robot_frame: "base_link"   # frame tracked when follow_robot is true
+    robot_z_offset: 1.2        # marker height above robot_frame [m]
+
+    # Fallback marker position [x, y, z] when TF is unavailable.
+    fallback_position: [0.0, 0.0, 3.0]

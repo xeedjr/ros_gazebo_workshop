@@ -25,6 +25,10 @@ setup(
             'mavlink_cmd_node = fpv_ardupilot.mavlink_cmd_node:main',
             'rtabmap_gps_node = fpv_ardupilot.rtabmap_gps_node:main',
             'nav_goal_node = fpv_ardupilot.nav_goal_node:main',
+            'goal_bridge_node = fpv_ardupilot.goal_bridge_node:main',
+            'synthetic_traj_node = fpv_ardupilot.synthetic_traj_node:main',
+            'planner_status_node = fpv_ardupilot.planner_status_node:main',
+            'random_goal_node = fpv_ardupilot.random_goal_node:main',
         ],
     },
 )

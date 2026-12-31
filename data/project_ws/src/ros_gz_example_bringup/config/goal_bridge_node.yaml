@@ -1,0 +1,32 @@
+# ============================================================================
+# goal_bridge_node -- RViz "2D Goal Pose" bridge (package: fpv_ardupilot)
+# ============================================================================
+# Forwards the RViz SetGoal tool's PoseStamped (/rviz_set_goal) to the
+# /nav/goal consumed by nav_goal_node. RViz's 2-D click carries no meaningful
+# altitude, so this node injects the `altitude` parameter (m AGL) as z.
+#
+# `altitude` is re-read per message -- it is the one parameter here that can
+# be changed at runtime:
+#   ros2 param set /goal_bridge_node altitude 2.0
+# The others are read once at startup; edit + restart to change them.
+#
+# Started by ardupilot.launch.py unconditionally (goal_bridge is in the
+# top-level launch list; harmless when nav2_3d:=false -- it only bridges).
+
+goal_bridge_node:
+  ros__parameters:
+    # Topic published by the RViz SetGoal tool (topic configured in
+    # fpv.rviz). NOT RViz's factory-default /goal_pose: with the Nav2 2-D
+    # stack removed there is no native /goal_pose subscriber anymore.
+    goal_topic: "/rviz_set_goal"
+
+    # Goal topic consumed by nav_goal_node (PoseStamped, frame map,
+    # z = altitude AGL).
+    nav_goal_topic: "/nav/goal"
+
+    # Altitude injected into z [m AGL] -- every RViz-clicked goal flies at
+    # this altitude. Runtime-settable (see header).
+    altitude: 1.0
+
+    # frame_id used when an incoming message carries an empty one.
+    fallback_frame: "map"

@@ -53,3 +53,15 @@
   ros_type_name: "geometry_msgs/msg/Pose"
   gz_type_name: "gz.msgs.Pose"
   direction: ROS_TO_GZ
+# Joint states: Gazebo's JointStatePublisher system (declared in the iris_fpv
+# xacro) publishes gz.msgs.Model on the scoped joint_state topic. Bridging it
+# to /joint_states lets robot_state_publisher compute TF for the NON-fixed
+# URDF joints (rotor_0..3_joint revolute, imu_joint locked-revolute). Without
+# this, only the fixed-joint frames (t265/cameras) exist in TF and RViz
+# RobotModel errors on imu_link + rotor_0..3 (and rtabmap warns that the
+# base_link -> imu_link transform does not exist).
+- ros_topic_name: "/joint_states"
+  gz_topic_name: "/world/demo/model/iris_fpv/joint_state"
+  ros_type_name: "sensor_msgs/msg/JointState"
+  gz_type_name: "gz.msgs.Model"
+  direction: GZ_TO_ROS

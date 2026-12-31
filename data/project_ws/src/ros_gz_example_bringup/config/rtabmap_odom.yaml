@@ -1,0 +1,31 @@
+# ============================================================================
+# stereo_odometry -- RTAB-Map visual odometry (package: rtabmap_odom)
+# ============================================================================
+# Stereo visual odometry (feature tracking + PnP, "F2M" strategy) for the FPV
+# stereo camera. Provides /odom (OdomToScan/OdomInfo) and the odom->base_link
+# TF consumed by rtabmap (SLAM), the GPS injection and the nav stack.
+#
+# The YAML key is the node's ROS name ("stereo_odometry" -- the launch does
+# not set name=; the executable names itself).
+#
+# CAREFUL: quoted values are STRINGS on purpose ("true", "0", ...) -- RTAB-Map
+# expects string-typed parameters; unquoting changes the YAML type and can
+# silently break configuration. Parameters are read ONCE at node startup;
+# edit + restart the simulation to change them.
+#
+# Started by ardupilot.launch.py at t=30 s (after the rectification nodes).
+
+stereo_odometry:
+  ros__parameters:
+    frame_id: "base_link"        # robot frame
+    subscribe_stereo: true       # consume the rectified stereo pair
+    subscribe_odom_info: true
+    subscribe_imu: true          # fused IMU input (Madgwick-filtered)
+    wait_imu_to_init: false
+    always_check_imu_tf: false
+
+    Rtabmap/ImagesAlreadyRectified: "true"   # string! images arrive rectified
+    Rtabmap/Odom/Strategy: 0                 # int! 0 = feature tracking (F2M)
+    ORB/Gpu: "true"                          # string! ORB extraction on GPU
+
+    publish_tf: true             # publish the odom TF

@@ -1,0 +1,38 @@
+# ============================================================================
+# rtabmap_viz -- RTAB-Map visualisation GUI (package: rtabmap_viz)
+# ============================================================================
+# Displays the SLAM map/graph for debugging. Mirrors rtabmap_slam.yaml with
+# ONE difference: publish_tf: false -- rtabmap_viz must NOT publish the
+# map->odom TF (rtabmap already does; two publishers of the same frame would
+# conflict). Keep in sync with rtabmap_slam.yaml when tuning the shared
+# parameters.
+#
+# The YAML key is the node's ROS name ("rtabmap_viz").
+#
+# CAREFUL: quoted values are STRINGS on purpose ("0.05", "true", ...) --
+# RTAB-Map expects string-typed parameters; unquoting changes the YAML type
+# and can silently break configuration. Parameters are read ONCE at node
+# startup; edit + restart the simulation to change them.
+#
+# Started by ardupilot.launch.py at t=30 s.
+
+rtabmap_viz:
+  ros__parameters:
+    frame_id: "base_link"
+    odom_frame_id: "odom"
+    subscribe_stereo: true
+    subscribe_odom_info: true
+    wait_imu_to_init: false
+    always_check_imu_tf: false
+
+    Grid/CellSize: "0.05"
+    ORB/Gpu: "true"
+
+    RGBD/ProximityPathFilteringRadius: "2.0"
+    Vis/PnPVarianceMedianRatio: "2"
+    RGBD/OptimizeMaxErrorRepairRadius: "5.0"
+    Rtabmap/MaxRetrieved: "5"
+
+    # The ONE difference from rtabmap_slam.yaml: the SLAM node publishes the
+    # map->odom TF; the viz must not.
+    publish_tf: false

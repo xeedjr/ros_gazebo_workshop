@@ -1,0 +1,49 @@
+# ============================================================================
+# rtabmap -- RTAB-Map SLAM (package: rtabmap_slam)
+# ============================================================================
+# Runs SLAM on the stereo odometry input: builds the map -> odom -> base_link
+# TF tree, the /map occupancy grid, the loop-closure graph, and the OctoMap
+# (/octomap_binary, ColorOcTree) consumed by path_planner_3d's collision
+# checks. Launched with -d (database handling per rtabmap_slam).
+#
+# The YAML key is the node's ROS name ("rtabmap").
+#
+# CAREFUL: quoted values are STRINGS on purpose ("0.05", "true", ...) --
+# RTAB-Map expects string-typed parameters; unquoting changes the YAML type
+# and can silently break configuration. Parameters are read ONCE at node
+# startup; edit + restart the simulation to change them.
+#
+# Started by ardupilot.launch.py at t=30 s.
+#
+# NOTE: rtabmap_viz.yaml mirrors this file (with publish_tf: false -- the viz
+# must not publish the map->odom TF). Keep the two in sync when tuning.
+
+rtabmap:
+  ros__parameters:
+    frame_id: "base_link"        # robot frame
+    odom_frame_id: "odom"        # odom frame (odom->base_link comes from
+                                 # stereo_odometry; this node adds map->odom)
+    subscribe_stereo: true
+    subscribe_odom_info: true
+    wait_imu_to_init: false
+    always_check_imu_tf: false
+
+    # --- occupancy grid / mapping -------------------------------------------
+    # Grid/MaxObstacleHeight: "0.35"   # (previously commented out in launch)
+    Grid/CellSize: "0.05"        # string! occupancy grid cell size [m]
+
+    ORB/Gpu: "true"              # string! ORB extraction on GPU
+
+    # --- loop closure / graph optimisation -----------------------------------
+    RGBD/ProximityPathFilteringRadius: "2.0"    # proximity loop-closure
+                                                # candidate search radius [m]
+    Vis/PnPVarianceMedianRatio: "2"             # accept visual measurements
+                                                # within this ratio of the
+                                                # median PnP variance
+    RGBD/OptimizeMaxErrorRepairRadius: "5.0"    # radius [m] within which the
+                                                # optimizer repairs large errors
+    Rtabmap/MaxRetrieved: "5"                   # max loop closures retrieved
+                                                # per query
+
+    publish_tf: true             # publish the map->odom TF (this node is the
+                                 # single publisher of that transform)

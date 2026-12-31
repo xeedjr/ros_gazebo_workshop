@@ -35,13 +35,14 @@
 # rtabmap_gps_node (bridges the home-relative NED pose to the plugin's
 # external-position input; requires the Phase-2 plugin patch).
 #
-# Phase 3 (Nav2 autonomous navigation): on by default (nav2:=true). Starts the
-# Nav2 stack (Navfn planner + Omni MPPI controller + behavior tree) consuming
-# RTAB-Map's /map occupancy grid, and nav_goal_node. mavlink_cmd_node bridges
-# Nav2's /cmd_vel_smoothed to ArduPilot GUIDED velocity setpoints. Fly with:
+# 3-D navigation (nav2_3d:=true): the true 3-D stack is the only navigation
+# mode (the Nav2 2-D stack was removed 2026-12-30). Starts path_planner_3d
+# (OMPL over RTAB-Map's live OctoMap), nav_goal_node (goal orchestration),
+# planner_status_node + goal_bridge_node (RViz). mavlink_cmd_node streams the
+# planned Trajectory3D as ArduPilot GUIDED LOCAL_NED position setpoints. Fly:
 #   ros2 topic pub --once /nav/goal geometry_msgs/msg/PoseStamped \
 #     "{header: {frame_id: map}, pose: {position: {x: 3.0, y: 1.0, z: 2.0}}}"
-# (z = altitude AGL; the node arms, climbs, navigates, then holds in LOITER).
+# (z = altitude AGL; the node arms, climbs, plans + flies, holds in LOITER).
 
 import os
 
@@ -149,7 +150,8 @@ def generate_launch_description():
         executable='mavlink_cmd_node',
         name='mavlink_cmd_node',
         output='screen',
-        parameters=[{'use_sim_time': use_sim_time}],
+        parameters=[os.path.join(pkg_project_bringup, 'config', 'mavlink_cmd_node.yaml'),
+                    {'use_sim_time': use_sim_time}],
         condition=IfCondition(LaunchConfiguration('mavlink_node')),
     )
 
@@ -161,57 +163,87 @@ def generate_launch_description():
         executable='rtabmap_gps_node',
         name='rtabmap_gps_node',
         output='screen',
-        parameters=[{'use_sim_time': use_sim_time}],
+        parameters=[os.path.join(pkg_project_bringup, 'config', 'rtabmap_gps_node.yaml'),
+                    {'use_sim_time': use_sim_time}],
         condition=IfCondition(LaunchConfiguration('rtabmap_gps')),
     )
 
-    # ---- Nav2 3-D navigation (Phase 3) ----
-    # Started after RTAB-Map (t=60s) so the map -> odom -> base_link TF tree and
-    # the /map occupancy grid exist first. The global costmap's static layer
-    # subscribes to /map (QoS RELIABLE + TRANSIENT_LOCAL); no map_server is used.
-    # MPPI runs the Omni (holonomic) motion model; velocity_smoother publishes
-    # /cmd_vel_smoothed, which mavlink_cmd_node bridges to ArduPilot GUIDED
-    # SET_POSITION_TARGET_LOCAL_NED (BODY_NED velocity) setpoints. nav_goal_node
-    # turns a single /nav/goal pose into a full arm -> takeoff -> NavigateToPose
-    # -> hold/land sequence. Disable everything with nav2:=false.
-    nav2 = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            os.path.join(get_package_share_directory('nav2_bringup'), 'launch', 'bringup_launch.py')),
-        launch_arguments={
-            'params_file': os.path.join(pkg_project_bringup, 'config', 'nav2_params_fpv.yaml'),
-            # No static map: the global costmap consumes the occupancy grid that
-            # RTAB-Map publishes on /map.
-            'map': '',
-            'use_sim_time': str(use_sim_time),
-            'slam': 'False',
-            # Disable Nav2's AMCL and the static map_server: RTAB-Map provides
-            # localization via its map -> odom -> base_link TF tree and /odom.
-            'use_localization': 'False',
-            'use_composition': 'False',
-        }.items(),
-        condition=IfCondition(LaunchConfiguration('nav2')),
-    )
-
-    # nav2's lifecycle_manager (autostart) hardcodes collision_monitor and stalls
-    # on it, so the lifecycle transitions are driven explicitly (same safety net
-    # as the diff-drive stack). The script is node-name based and robot-agnostic.
-    nav2_lifecycle_script = os.path.join(
-        pkg_project_bringup, 'launch', 'activate_nav2_lifecycle.sh')
-    nav2_lifecycle = ExecuteProcess(
-        cmd=['bash', nav2_lifecycle_script],
-        output='screen',
-        condition=IfCondition(LaunchConfiguration('nav2')),
-    )
+    # ---- 3-D navigation (nav2_3d) ----
+    # The former Nav2 2-D stack was removed (2026-12-30); the true 3-D stack
+    # below is the only navigation mode. Everything nav-related starts at
+    # t=60s (delayed_nav_actions) so the map -> odom -> base_link TF tree and
+    # the live OctoMap exist first.
+    #
+    # All tuning parameters of the nodes below (and of mavlink_cmd_node,
+    # rtabmap_gps_node and the RTAB-Map pipeline) live in self-commented
+    # YAML files under config/ -- not inline here. use_sim_time is the only
+    # parameter kept inline (launch wiring, not tuning). Parameters are read
+    # at node startup: edit a config file + restart the sim to apply.
 
     # Goal orchestrator: /nav/goal (PoseStamped, frame map) -> arm -> takeoff to
-    # the goal altitude -> GUIDED -> Nav2 NavigateToPose -> LOITER hold (or land).
+    # the goal altitude -> GUIDED -> /traj3d/plan (OMPL over the live OctoMap)
+    # -> Trajectory3D streamed by the mavlink_cmd_node executor -> goal check
+    # -> LOITER hold (or land).
     nav_goal = Node(
         package='fpv_ardupilot',
         executable='nav_goal_node',
         name='nav_goal_node',
         output='screen',
-        parameters=[{'use_sim_time': use_sim_time}],
-        condition=IfCondition(LaunchConfiguration('nav2')),
+        parameters=[os.path.join(pkg_project_bringup, 'config', 'nav_goal_node.yaml'),
+                    {'use_sim_time': use_sim_time}],
+        condition=IfCondition(LaunchConfiguration('nav2_3d')),
+    )
+
+    # True 3-D path planner (TRUE_3D_NAVIGATION_PLAN.md Phase B): OMPL
+    # InformedRRT* over RTAB-Map's live OctoMap (/octomap_binary, ColorOcTree),
+    # serving the /traj3d/plan action and publishing Trajectory3D on
+    # /traj3d/trajectory for the mavlink_cmd_node LOCAL_NED position executor.
+    # Started with the nav group (t=60s) so the map frame + OctoMap exist
+    # first; the OctoMap subscription is TRANSIENT_LOCAL so the latched map is
+    # picked up even if RTAB-Map published it earlier.
+    path_planner_3d = Node(
+        package='fpv_3d_nav',
+        executable='path_planner_3d',
+        name='path_planner_3d',
+        output='screen',
+        parameters=[os.path.join(pkg_project_bringup, 'config', 'path_planner_3d.yaml'),
+                    {'use_sim_time': use_sim_time}],
+        condition=IfCondition(LaunchConfiguration('nav2_3d')),
+    )
+
+    # Planner/nav status as RViz text markers: aggregates /nav/status +
+    # action-server liveness into a MarkerArray on /planner_status, rendered
+    # by the "Planner Status" display in fpv.rviz (RViz has no native text
+    # display). Makes goal failures visible at a glance.
+    planner_status = Node(
+        package='fpv_ardupilot',
+        executable='planner_status_node',
+        name='planner_status_node',
+        output='screen',
+        parameters=[os.path.join(pkg_project_bringup, 'config', 'planner_status_node.yaml'),
+                    {'use_sim_time': use_sim_time}],
+        condition=IfCondition(LaunchConfiguration('nav2_3d')),
+    )
+
+    # RViz "2D Goal Pose" bridge: forwards the SetGoal tool's PoseStamped on
+    # /rviz_set_goal to the PoseStamped /nav/goal that nav_goal_node consumes,
+    # injecting the `altitude` parameter (m AGL) as z -- RViz's 2-D click
+    # carries no meaningful altitude. All tuning lives in
+    # config/goal_bridge_node.yaml; `altitude` is runtime-settable:
+    # ros2 param set /goal_bridge_node altitude 2.0
+    #
+    # The SetGoal tool publishes on /rviz_set_goal (not RViz's default
+    # /goal_pose) so the topic is consumed only by this bridge. (With the
+    # Nav2 2-D stack removed there is no native /goal_pose subscriber;
+    # /rviz_set_goal stays as the dedicated goal-click topic.)
+    goal_bridge = Node(
+        package='fpv_ardupilot',
+        executable='goal_bridge_node',
+        name='goal_bridge_node',
+        output='screen',
+        parameters=[os.path.join(pkg_project_bringup, 'config', 'goal_bridge_node.yaml'),
+                    {'use_sim_time': use_sim_time}],
+        condition=IfCondition(LaunchConfiguration('nav2_3d')),
     )
 
     # ---- SLAM stack (unchanged from the fpv bringup) ----
@@ -294,37 +326,10 @@ def generate_launch_description():
         ]
     )
 
-    parameters_odom=[{
-          'frame_id':'base_link',
-          'subscribe_stereo':True,
-          'subscribe_odom_info':True,
-          'subscribe_imu':True,
-          'wait_imu_to_init':False,
-          'use_sim_time':use_sim_time,
-           'always_check_imu_tf': False,
-            'Rtabmap/ImagesAlreadyRectified':"true",
-            'Rtabmap/Odom/Strategy': 0,
-             'ORB/Gpu': 'true',
-             'publish_tf':True}]
-
-    parameters_slam=[{
-          'frame_id':'base_link',
-          'odom_frame_id':'odom',
-          'subscribe_stereo':True,
-          'subscribe_odom_info':True,
-          'wait_imu_to_init':False,
-          'use_sim_time':use_sim_time,
-           'always_check_imu_tf': False,
-          #  'Grid/MaxObstacleHeight': "0.35",
-            'Grid/CellSize': "0.05",
-             'ORB/Gpu': 'true',
-
-             'RGBD/ProximityPathFilteringRadius': '2.0',
-             'Vis/PnPVarianceMedianRatio': '2',
-             'RGBD/OptimizeMaxErrorRepairRadius': '5.0',
-             'Rtabmap/MaxRetrieved': '5',
-
-             'publish_tf':True}]
+    # RTAB-Map tuning parameters live in config/rtabmap_odom.yaml,
+    # config/rtabmap_slam.yaml and config/rtabmap_viz.yaml (self-commented;
+    # the viz file mirrors the slam file with publish_tf: false -- keep the
+    # two in sync when tuning). Only use_sim_time stays inline below.
 
     remappings=[
           ('left/image_rect', '/stereo/stereo_camera/left/image_rect'),
@@ -336,20 +341,24 @@ def generate_launch_description():
     # Visual odometry
     rtabmap_odom_node =   Node(
             package='rtabmap_odom', executable='stereo_odometry', output='screen',
-            parameters=parameters_odom,
+            parameters=[os.path.join(pkg_project_bringup, 'config', 'rtabmap_odom.yaml'),
+                        {'use_sim_time': use_sim_time}],
             remappings=remappings)
 
     rtabmap_slam_node = Node(
             package='rtabmap_slam', executable='rtabmap', output='screen',
-            parameters=parameters_slam,
+            parameters=[os.path.join(pkg_project_bringup, 'config', 'rtabmap_slam.yaml'),
+                        {'use_sim_time': use_sim_time}],
             remappings=remappings,
             arguments=['-d'])
 
     # rtabmap_viz only displays the map; it must not publish the map -> odom TF
     # (rtabmap_slam already does), otherwise two nodes would publish the same frame.
+    # rtabmap_viz.yaml mirrors rtabmap_slam.yaml with publish_tf: false.
     rtabmap_viz_node = Node(
             package='rtabmap_viz', executable='rtabmap_viz', output='screen',
-            parameters=parameters_slam + [{'publish_tf': False}],
+            parameters=[os.path.join(pkg_project_bringup, 'config', 'rtabmap_viz.yaml'),
+                        {'use_sim_time': use_sim_time}],
             remappings=remappings)
 
     # Automatically resume (play) the simulator on startup.
@@ -423,16 +432,11 @@ print("Gazebo auto_play: done" if done else "Gazebo auto_play: could not resume 
         ]
     )
 
-    # Nav2 stack (t=60s) so RTAB-Map's map frame + /map grid are up first.
-    delayed_nav2_actions = TimerAction(
+    # 3-D nav stack (t=60s) so RTAB-Map's map frame + TF tree + OctoMap are
+    # up first.
+    delayed_nav_actions = TimerAction(
         period=60.0,
-        actions=[nav2, nav_goal],
-    )
-    # Lifecycle activation (t=75s): drive the Nav2 node transitions explicitly
-    # (the lifecycle_manager autostart stalls on collision_monitor).
-    delayed_nav2_lifecycle = TimerAction(
-        period=75.0,
-        actions=[nav2_lifecycle],
+        actions=[nav_goal, path_planner_3d, planner_status],
     )
 
     return LaunchDescription([
@@ -449,21 +453,24 @@ print("Gazebo auto_play: done" if done else "Gazebo auto_play: could not resume 
         DeclareLaunchArgument('rtabmap_gps', default_value='false',
                             description='Phase 2: start rtabmap_gps_node and enable the plugin '
                                         'external-position input (use_external_position:=true).'),
-        DeclareLaunchArgument('nav2', default_value='true',
-                            description='Phase 3: start the Nav2 3-D navigation stack (planner + Omni '
-                                        'MPPI controller consuming RTAB-Map /map) plus nav_goal_node. '
-                                        'Publish a PoseStamped on /nav/goal (frame map) for autonomous '
-                                        'arm -> takeoff -> navigate -> hold. Set false to disable.'),
+        DeclareLaunchArgument('nav2_3d', default_value='false',
+                            description='True 3-D navigation (TRUE_3D_NAVIGATION_PLAN.md): start '
+                                        'path_planner_3d (OMPL over the live OctoMap), nav_goal_node '
+                                        '(/nav/goal -> arm -> takeoff -> GUIDED -> PlanPath action -> '
+                                        'LOCAL_NED position streaming -> goal check -> hold/land), '
+                                        'planner_status_node + goal_bridge_node (RViz). The Nav2 2-D '
+                                        'stack was removed (2026-12-30); this is the only navigation '
+                                        'mode. Default false = SLAM + manual MAVLink flight only.'),
         *gz_env,
         gz_sim,
         bridge,
         ignition_spawn_entity,
         robot_state_publisher,
         sim_stereo_camera_node,
+        goal_bridge,
 
         gz_auto_play,
         delayed_control_actions,
         delayed_actions,
-        delayed_nav2_actions,
-        delayed_nav2_lifecycle,
+        delayed_nav_actions,
     ])

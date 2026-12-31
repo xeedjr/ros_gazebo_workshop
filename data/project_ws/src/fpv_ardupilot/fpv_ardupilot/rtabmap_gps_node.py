@@ -31,6 +31,12 @@ re-calibrate it only if the spawn yaw/geometry changes - verify by comparing
 ``/mav/fix`` with the drone's actual motion: moving +1 m forward should move
 the reported position 1 m along the NED direction the nose points.
 
+The transform math itself lives in the shared ``frames.MapToNed`` helper
+(TRUE_3D_NAVIGATION_PLAN.md C3 / Phase A task A1); the mavlink_cmd_node 3-D
+trajectory executor uses the same helper so planned map-frame waypoints and
+the injected EKF-frame state are consistent. This refactor is
+behavior-preserving: same latch point, same formula, same log line.
+
 Parameters
     map_frame      (str)   default "map"
     base_frame     (str)   default "base_link"
@@ -49,17 +55,7 @@ from rclpy.node import Node
 from geometry_msgs.msg import Pose
 from tf2_ros import Buffer, TransformListener
 
-
-def rpy_to_matrix(roll, pitch, yaw):
-    """REP-103 roll-pitch-yaw -> rotation matrix R = Rz(yaw)Ry(pitch)Rx(roll)."""
-    cr, sr = math.cos(roll), math.sin(roll)
-    cp, sp = math.cos(pitch), math.sin(pitch)
-    cy, sy = math.cos(yaw), math.sin(yaw)
-    return (
-        (cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr),
-        (sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr),
-        (-sp, cp * sr, cp * cr),
-    )
+from fpv_ardupilot.frames import MapToNed
 
 
 class RtabmapGpsNode(Node):
@@ -78,21 +74,20 @@ class RtabmapGpsNode(Node):
         origin = self.get_parameter('origin_ned').value
         self._origin_ned = [float(origin[0]), float(origin[1]), float(origin[2])]
         rpy = self.get_parameter('align_rpy_deg').value
-        self._rpy = [math.radians(float(rpy[0])),
-                     math.radians(float(rpy[1])),
-                     math.radians(float(rpy[2]))]
+        self._align_rpy_deg = [float(rpy[0]), float(rpy[1]), float(rpy[2])]
         rate = float(self.get_parameter('rate_hz').value)
 
+        self._xform = MapToNed(origin_ned=self._origin_ned,
+                               align_rpy_deg=self._align_rpy_deg)
         self._buffer = Buffer()
         self._listener = TransformListener(self._buffer, self)
-        self._p0 = None
         self._pub = self.create_publisher(Pose, '/rtabmap_gps/ned', 10)
         self.create_timer(1.0 / max(rate, 0.1), self._timer_cb)
 
         self.get_logger().info(
             'rtabmap_gps_node up: %s -> %s, origin_ned=%s, align_rpy_deg=%s'
             % (self._map_frame, self._base_frame, self._origin_ned,
-               [math.degrees(a) for a in self._rpy]))
+               self._align_rpy_deg))
 
     def _timer_cb(self):
         try:
@@ -103,20 +98,12 @@ class RtabmapGpsNode(Node):
             return  # TF not available yet (RTAB-Map still starting)
 
         p = tf.transform.translation
-        if self._p0 is None:
-            self._p0 = (p.x, p.y, p.z)
+        if self._xform.latch((p.x, p.y, p.z)):
             self.get_logger().info(
                 'latched map origin at base_link (%.3f, %.3f, %.3f); '
-                'publishing home-relative NED' % self._p0)
+                'publishing home-relative NED' % self._xform.p0)
 
-        dx, dy, dz = p.x - self._p0[0], p.y - self._p0[1], p.z - self._p0[2]
-        r = self._rpy
-        m = rpy_to_matrix(*r)
-        ned = [
-            self._origin_ned[0] + m[0][0] * dx + m[0][1] * dy + m[0][2] * dz,
-            self._origin_ned[1] + m[1][0] * dx + m[1][1] * dy + m[1][2] * dz,
-            self._origin_ned[2] + m[2][0] * dx + m[2][1] * dy + m[2][2] * dz,
-        ]
+        ned = self._xform.to_ned((p.x, p.y, p.z))
 
         msg = Pose()
         msg.position.x = ned[0]

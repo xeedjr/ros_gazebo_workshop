@@ -1,0 +1,125 @@
+# ============================================================================
+# mavlink_cmd_node -- MAVLink command bridge + 3-D trajectory executor
+# ============================================================================
+# Single TCP client of the SITL MAVLink stream (SITL runs with --no-mavproxy,
+# so this node holds the only client slot). Exposes:
+#   - /mav/arm + /mav/land services, /mav/mode + /mav/takeoff topics
+#   - joystick RC override (/joy -> RC_CHANNELS_OVERRIDE)
+#   - the 3-D trajectory executor: streams the planned Trajectory3D as
+#     ArduPilot GUIDED LOCAL_NED position setpoints (traj3d_* parameters
+#     below -- declared by the Traj3DExecutorMixin in
+#     fpv_ardupilot/traj3d_executor.py).
+#
+# Parameters are read ONCE at node startup. After editing, restart the
+# simulation (build2.sh rebuilds and relaunches on container start).
+#
+# Started by ardupilot.launch.py when mavlink_node:=true at t=10 s.
+
+mavlink_cmd_node:
+  ros__parameters:
+    # --- MAVLink connection / RC override ------------------------------------
+
+    # SITL serial0 endpoint (single client slot -- stop this node or launch
+    # with mavlink_node:=false to use MAVProxy instead).
+    mavlink_uri: "tcp:127.0.0.1:5760"
+
+    # MAVLink system id of this GCS.
+    source_system: 255
+
+    # Send RC_CHANNELS_OVERRIDE from /joy while the stick is active.
+    rc_enabled: true
+    rc_rate_hz: 30.0      # RC override send rate [Hz]
+    rc_timeout: 0.5       # stop sending RC this long after the last /joy msg [s]
+
+    # Also map Joy axes 4..7 to RC channels 5..8. Unknown axes could flip the
+    # flight mode via ArduPilot's RC mode channels -- keep false unless the
+    # stick is known.
+    map_extra_axes: false
+
+    # Joy axis indices (mode-2 defaults):
+    roll_axis: 0
+    pitch_axis: 1
+    throttle_axis: 3
+    yaw_axis: 2
+
+    # --- 3-D trajectory executor (traj3d_executor.py) --------------------------
+
+    # Master switch for the executor.
+    traj3d_enabled: true
+
+    # Trajectory3D input from path_planner_3d.
+    traj3d_topic: "/traj3d/trajectory"
+
+    # LOCAL_NED setpoint send rate [Hz].
+    traj3d_setpoint_rate: 15.0
+
+    # Reject trajectories older than this at arrival [s].
+    traj3d_timeout: 1.0
+
+    # Altitude clamps [m] for streamed setpoints.
+    traj3d_min_alt: 0.0
+    traj3d_max_alt: 15.0
+
+    # Horizontal geofence radius [m] from the map origin.
+    traj3d_max_horiz: 50.0
+
+    # Per-cycle setpoint delta clamp [m/s] (limits commanded jumps).
+    traj3d_max_vel: 2.0
+
+    # Also send trajectory vx/vy/vy feedforward with the position setpoints.
+    traj3d_use_feedforward: false
+
+    # Cancel the trajectory on a map/TF jump larger than this [m].
+    traj3d_reset_jump: 3.0
+
+    # TF frames used for the map<->NED conversion.
+    traj3d_map_frame: "map"
+    traj3d_base_frame: "base_link"
+
+    # Expected-execution-duration output [s] (consumed by nav_goal_node's
+    # arrival deadline; TRANSIENT_LOCAL).
+    traj3d_duration_topic: "/traj3d/duration"
+
+    # --- forward-only (yaw-first) execution --------------------------------------
+
+    # Master switch. When false the executor falls back to legacy wall-clock
+    # position streaming with yaw ignored (sideways flight allowed) -- kept
+    # only as an escape hatch / A-B comparison.
+    traj3d_forward_only: true
+
+    # Turn-in-place is "aligned" once |yaw error| <= this [deg].
+    traj3d_turn_align_deg: 10.0
+
+    # While moving, freeze + turn in place once |yaw error| exceeds this
+    # [deg] (sharp corner / reversal). Must be > turn_align_deg (hysteresis).
+    traj3d_turn_threshold_deg: 30.0
+
+    # After an in-place turn that actually changed the heading, hold position
+    # for this long [s] before resuming forward flight: the front camera needs
+    # a moment to observe (and SLAM to map) the new direction before the
+    # copter commits to the next leg. 0 disables the pause.
+    traj3d_turn_pause: 1.0
+
+    # Look-ahead distance [m] used to compute the local path tangent (yaw).
+    traj3d_heading_lookahead: 0.5
+
+    # Assumed yaw rate [deg/s], used ONLY to estimate the extra turn time for
+    # the published /traj3d/duration (conservative value).
+    traj3d_yaw_rate_dps: 60.0
+
+    # Abort (cancel) if a single in-place turn takes longer than this [s].
+    traj3d_yaw_timeout: 10.0
+
+    # --- map frame <-> NED calibration (ardupilot.sdf world) ----------------------
+
+    # Coarse NED offset [m] of the map origin: the vendored ArduPilotPlugin
+    # latches the physics<->SLAM offset (observed (0, -2, -0.195); see
+    # SLAM_MODE_CONTROL.md) because the SLAM map origin is not the SITL home.
+    # GPS injection runs the EKF/LOCAL_NED frame at SLAM + offset, so absolute
+    # LOCAL_NED commands must add the same offset or the copter flies ~2 m off
+    # its planned map positions. Re-latch and update if the world changes.
+    traj3d_origin_ned: [0.0, -2.0, -0.195]
+
+    # map -> NED axis alignment [deg] (ENU -> NED). MUST match
+    # rtabmap_gps_node.align_rpy_deg (same MapToNed helper).
+    traj3d_align_rpy_deg: [0.0, 180.0, -90.0]

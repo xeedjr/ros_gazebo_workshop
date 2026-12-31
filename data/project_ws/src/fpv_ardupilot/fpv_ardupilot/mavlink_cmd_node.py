@@ -18,10 +18,10 @@ Topics (subscriptions)
                                             (MAV_CMD_NAV_TAKEOFF, param7)
     /mav/move     (geometry_msgs/msg/Vector3) body-frame move (fwd, right, up)
                                             -> SET_POSITION_TARGET_GLOBAL_INT
-    /cmd_vel_smoothed (geometry_msgs/msg/Twist)  Nav2 velocity bridge input
-                                            (nav_vel_topic) -> SET_POSITION_TARGET_
-                                            LOCAL_NED (BODY_NED velocity); see the
-                                            nav_vel_* parameters below
+    /traj3d/trajectory (fpv_3d_nav/msg/Trajectory3D)  3-D trajectory executor
+                                            input (traj3d_topic) ->
+                                            SET_POSITION_TARGET_LOCAL_NED
+                                            position streaming; see traj3d_* below
     /joy          (sensor_msgs/msg/Joy)     joystick -> RC_CHANNELS_OVERRIDE
 
 Topics (publishers)
@@ -40,15 +40,23 @@ Parameters
                             mode via ArduPilot's RC mode channels)
     roll_axis/pitch_axis/throttle_axis/yaw_axis (int) Joy axis indices,
                             mode-2 defaults 0/1/3/2
-    nav_vel_enabled   (bool)   Nav2 velocity bridge on/off, default true
-    nav_vel_topic     (str)    Twist topic consumed, default "/cmd_vel_smoothed"
-    nav_vel_rate_hz   (double) setpoint send rate, default 10
-    nav_vel_timeout   (double) max cmd_vel age forwarded as velocity, default 0.5
-    nav_vel_hover_window (double) send zero-vel hover this long after cmd goes
-                            stale, default 2.0 (then silent; ArduPilot GUID_TIMEOUT
-                            ~3 s has already zeroed the velocity target)
-    nav_vel_use_yaw_rate (bool) forward angular.z as yaw rate, default true
-    nav_vel_yaw_sign  (double) yaw-rate sign (Nav2 CCW+ -> ArduPilot CW+), default -1
+    traj3d_enabled    (bool)   3-D trajectory executor on/off, default true
+    traj3d_topic      (str)    Trajectory3D topic consumed,
+                               default "/traj3d/trajectory"
+    traj3d_setpoint_rate (double) LOCAL_NED setpoint send rate, default 15
+    traj3d_timeout    (double) reject trajectories older than this at arrival,
+                               default 1.0
+    traj3d_min_alt / traj3d_max_alt (double) altitude clamps [m], 0.0 / 15.0
+    traj3d_max_horiz  (double) horizontal geofence radius [m], default 50
+    traj3d_max_vel    (double) per-cycle setpoint delta clamp [m/s], default 2
+    traj3d_use_feedforward (bool) also send trajectory vx/vy/vz, default false
+    traj3d_reset_jump (double) cancel on map/TF jump larger than this [m], 3.0
+    traj3d_map_frame / traj3d_base_frame (str) TF frames, map / base_link
+    traj3d_origin_ned (float[3]) coarse NED offset of the map origin,
+        default [0, -2, -0.195] = the vendored plugin's latched
+        physics<->SLAM offset (SLAM_MODE_CONTROL.md); see traj3d_executor.py
+    traj3d_align_rpy_deg (float[3]) map->NED alignment, default [0,180,-90]
+                               (must match rtabmap_gps_node)
 
 Notes
     - While /joy messages keep arriving, the four sticks are mapped to RC
@@ -70,11 +78,12 @@ import time
 import rclpy
 from rclpy.node import Node
 
-from geometry_msgs.msg import PoseStamped, Twist  # PoseStamped reserved (Phase 3); Twist = Nav2 velocity bridge
 from geometry_msgs.msg import Vector3
 from sensor_msgs.msg import Joy, NavSatFix
 from std_msgs.msg import Float32, String
 from std_srvs.srv import SetBool, Trigger
+
+from fpv_ardupilot.traj3d_executor import Traj3DExecutorMixin
 
 from pymavlink import mavutil
 
@@ -117,25 +126,8 @@ _POS_ONLY_MASK = (
     | mavutil.mavlink.POSITION_TARGET_TYPEMASK_YAW_RATE_IGNORE
 )
 
-# SET_POSITION_TARGET_LOCAL_NED type_mask for the Nav2 velocity bridge: command
-# body-frame velocity (+ optional yaw rate), ignore position/acceleration and
-# absolute yaw. With X|Y|Z set, ArduPilot's LOCAL_NED handler takes the
-# `pos_ignore && !vel_ignore` branch -> set_vel_accel_NED_m(), i.e. the GUIDED
-# velocity controller tracks the commanded velocity while its position loop
-# holds altitude. YAW_RATE_IGNORE is left clear so the yaw rate is used; add it
-# (see _send_nav_velocity) when yaw-rate forwarding is disabled.
-_NAV_VEL_MASK = (
-    mavutil.mavlink.POSITION_TARGET_TYPEMASK_X_IGNORE
-    | mavutil.mavlink.POSITION_TARGET_TYPEMASK_Y_IGNORE
-    | mavutil.mavlink.POSITION_TARGET_TYPEMASK_Z_IGNORE
-    | mavutil.mavlink.POSITION_TARGET_TYPEMASK_AX_IGNORE
-    | mavutil.mavlink.POSITION_TARGET_TYPEMASK_AY_IGNORE
-    | mavutil.mavlink.POSITION_TARGET_TYPEMASK_AZ_IGNORE
-    | mavutil.mavlink.POSITION_TARGET_TYPEMASK_YAW_IGNORE
-)
 
-
-class MavlinkCmdNode(Node):
+class MavlinkCmdNode(Traj3DExecutorMixin, Node):
 
     def __init__(self):
         super().__init__('mavlink_cmd_node')
@@ -185,38 +177,14 @@ class MavlinkCmdNode(Node):
         self.create_service(SetBool, '/mav/arm', self._arm_srv)
         self.create_service(Trigger, '/mav/land', self._land_srv)
 
-        # --- Nav2 velocity bridge (Phase 3) ----------------------------
-        # Forwards Nav2's smoothed velocity command to ArduPilot as
-        # SET_POSITION_TARGET_LOCAL_NED (BODY_NED, velocity-only) so the
-        # GUIDED-mode velocity controller flies the planned path. Inert unless
-        # something publishes nav_vel_topic (i.e. Nav2 is running), so it is
-        # safe to leave enabled even when Nav2 is off.
-        self.declare_parameter('nav_vel_enabled', True)
-        self.declare_parameter('nav_vel_topic', '/cmd_vel_smoothed')
-        self.declare_parameter('nav_vel_rate_hz', 10.0)
-        self.declare_parameter('nav_vel_timeout', 0.5)
-        self.declare_parameter('nav_vel_hover_window', 2.0)
-        self.declare_parameter('nav_vel_use_yaw_rate', True)
-        self.declare_parameter('nav_vel_yaw_sign', -1.0)
-        self._nav_enabled = bool(self.get_parameter('nav_vel_enabled').value)
-        self._nav_topic = str(self.get_parameter('nav_vel_topic').value)
-        self._nav_rate = float(self.get_parameter('nav_vel_rate_hz').value)
-        self._nav_timeout = float(self.get_parameter('nav_vel_timeout').value)
-        self._nav_hover_window = float(self.get_parameter('nav_vel_hover_window').value)
-        self._nav_use_yaw = bool(self.get_parameter('nav_vel_use_yaw_rate').value)
-        self._nav_yaw_sign = float(self.get_parameter('nav_vel_yaw_sign').value)
-        self._nav_cmd = None            # latest Twist (base_link) or None
-        self._nav_cmd_time = 0.0        # monotonic time of last cmd
-        self._nav_inhibit_until = 0.0   # manual /mav/move suppresses the bridge
-        if self._nav_enabled and self._nav_topic:
-            self.create_subscription(Twist, self._nav_topic, self._nav_cmd_cb, 10)
-            self.create_timer(1.0 / max(self._nav_rate, 1.0), self._nav_vel_timer_cb)
-            self.get_logger().info(
-                'Nav2 velocity bridge: %s -> SET_POSITION_TARGET_LOCAL_NED '
-                '(BODY_NED velocity) @ %.0f Hz' % (self._nav_topic, self._nav_rate))
-
         if self._rc_enabled and self._rc_rate > 0:
             self.create_timer(1.0 / self._rc_rate, self._rc_timer_cb)
+
+        # --- 3-D trajectory executor (Phase A) ---------------------------
+        # Streams fpv_3d_nav/msg/Trajectory3D waypoints to ArduPilot as
+        # SET_POSITION_TARGET_LOCAL_NED position setpoints (GUIDED). Inert
+        # unless something publishes traj3d_topic; see traj3d_executor.py.
+        self._traj3d_init()
 
         self._thread = threading.Thread(target=self._connect_loop, daemon=True)
         self._thread.start()
@@ -273,6 +241,7 @@ class MavlinkCmdNode(Node):
         t = msg.get_type()
         if t == 'HEARTBEAT':
             self._armed = bool(msg.base_mode & MAV_MODE_FLAG_SAFETY_ARMED)
+            self._mode = msg.custom_mode
             self.get_logger().info(
                 'heartbeat: armed=%s mode=%s' % (self._armed, msg.custom_mode))
         elif t == 'GLOBAL_POSITION_INT':
@@ -380,9 +349,8 @@ class MavlinkCmdNode(Node):
             self.get_logger().warn('takeoff: not connected')
 
     def _move_cb(self, msg):
-        # A manual move takes over from the Nav2 bridge for a few seconds so
-        # the bridge's stale-hover setpoints don't fight the position move.
-        self._nav_inhibit_until = time.monotonic() + 3.0
+        # A manual move takes over from the 3-D trajectory executor (Phase A).
+        self._traj3d_cancel('manual /mav/move takeover')
         f = float(msg.x)
         r = float(msg.y)
         u = float(msg.z)
@@ -421,73 +389,6 @@ class MavlinkCmdNode(Node):
             self.get_logger().info(
                 'move fwd=%.2f right=%.2f up=%.2f -> tgt(%.7f, %.7f) yaw=%.0fdeg'
                 % (f, r, u, tgt_lat, tgt_lon, math.degrees(yaw)))
-
-    # ------------------------------------------------------- Nav2 velocity bridge
-
-    def _nav_cmd_cb(self, msg):
-        """Store the latest Nav2 velocity command (geometry_msgs/Twist, base_link)."""
-        self._nav_cmd = msg
-        self._nav_cmd_time = time.monotonic()
-
-    def _nav_vel_timer_cb(self):
-        """Forward the Nav2 velocity to ArduPilot at a fixed rate.
-
-        * fresh cmd_vel (< nav_vel_timeout)         -> forward it
-        * stale but inside the hover window          -> send zero velocity so the
-          copter stops promptly after Nav2 finishes
-        * older than that                            -> stay silent; ArduPilot's
-          GUID_TIMEOUT (~3 s) has already zeroed its velocity target
-        * suppressed for a few seconds after /mav/move (manual takeover)
-        """
-        if not self._master_ok():
-            return
-        if time.monotonic() < self._nav_inhibit_until:
-            return
-        cmd = self._nav_cmd
-        if cmd is None:
-            return
-        age = time.monotonic() - self._nav_cmd_time
-        if age < self._nav_timeout:
-            self._send_nav_velocity(cmd.linear.x, cmd.linear.y,
-                                    cmd.linear.z, cmd.angular.z)
-        elif age < self._nav_timeout + self._nav_hover_window:
-            self._send_nav_velocity(0.0, 0.0, 0.0, 0.0)
-
-    def _master_ok(self):
-        with self._lock:
-            return self._master is not None
-
-    def _send_nav_velocity(self, vx, vy, vz, wz):
-        """Send a BODY_NED velocity setpoint (ArduPilot GUIDED velocity control).
-
-        Nav2 commands are base_link FLU (x fwd, y left, z up); ArduPilot
-        BODY_NED is FRD (x fwd, y right, z down), so y and z flip sign. Yaw
-        rate: Nav2 +ve = CCW, ArduPilot +ve = CW (NED) -> nav_vel_yaw_sign
-        (default -1). Position/acceleration fields are ignored via type_mask;
-        altitude is held by ArduPilot's position controller (vz ~ 0).
-        """
-        with self._lock:
-            master = self._master
-            if master is None:
-                return
-            mask = _NAV_VEL_MASK
-            yaw_rate = 0.0
-            if self._nav_use_yaw:
-                yaw_rate = self._nav_yaw_sign * wz
-            else:
-                mask |= mavutil.mavlink.POSITION_TARGET_TYPEMASK_YAW_RATE_IGNORE
-            try:
-                master.mav.set_position_target_local_ned_send(
-                    0, 1, 1,
-                    mavutil.mavlink.MAV_FRAME_BODY_NED,
-                    mask,
-                    0.0, 0.0, 0.0,             # x, y, z (ignored)
-                    vx, -vy, -vz,              # vx, vy, vz (body FLU -> FRD)
-                    0.0, 0.0, 0.0,             # acceleration (ignored)
-                    0.0,                       # yaw (ignored)
-                    yaw_rate)                  # yaw rate (rad/s)
-            except Exception as e:  # noqa: BLE001
-                self.get_logger().warn('nav velocity send failed: %s' % e)
 
     # --------------------------------------------------------------------- RC
 

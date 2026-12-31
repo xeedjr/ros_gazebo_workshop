@@ -1,0 +1,105 @@
+# ============================================================================
+# path_planner_3d -- OMPL-based 3-D path planner (package: fpv_3d_nav)
+# ============================================================================
+# Plans collision-free 3-D trajectories over RTAB-Map's live OctoMap
+# (/octomap_binary) and serves the /traj3d/plan action.
+#
+# COLLISION MODEL: a SPHERE of radius `robot_radius` around every path state,
+# checked as center + 14 surface samples (6 axis-aligned + 8 diagonals)
+# against the OctoMap -- see fpv_3d_nav/src/collision_check.hpp. The same
+# sphere model is reused by:
+#   - the post-plan re-check of every resampled trajectory point,
+#   - the internal replan inflation (`replan_radius_scale`),
+#   - the traj3d_audit post-hoc audit tool.
+# The drone's real Gazebo collision geometry (iris_fpv: 0.30x0.30x0.06 body
+# box + legs + 0.10 m prop discs) is NOT used -- only this sphere.
+#
+# Parameters are read ONCE at node startup (no dynamic-parameter callback --
+# `ros2 param set` has no effect). After editing, restart the simulation
+# (build2.sh rebuilds and relaunches on container start).
+#
+# Started by ardupilot.launch.py when nav2_3d:=true at t=60 s (after the map
+# frame + OctoMap exist). Values below are the effective defaults previously
+# compiled into path_planner_3d.cpp (verified on the running node 2026-12-31).
+
+path_planner_3d:
+  ros__parameters:
+    # --- collision / obstacle model -----------------------------------------
+
+    # Sphere radius [m] used for ALL collision checks against the OctoMap.
+    # 0.45 -> 0.9 m diameter; comfortably larger than the ~0.64 m rotor span
+    # of iris_fpv. Increase for more safety margin.
+    robot_radius: 0.45
+
+    # How to treat UNMAPPED (unsensed) space during collision checks:
+    #   free    -- pass the check (default; fast, but can fly through
+    #              obstacles RTAB-Map has not mapped yet -- caused the
+    #              2026-12-31 collision)
+    #   margin  -- pass the check (kept for compatibility; same as "free")
+    #   blocked -- reject the check (conservative: the planner avoids unmapped
+    #              space and may fail to plan until it is observed)
+    unknown_policy: "free"
+
+    # --- trajectory dynamics (time parameterization) -------------------------
+
+    # Maximum trajectory speed [m/s].
+    v_max: 0.5
+
+    # Maximum acceleration [m/s^2].
+    a_max: 2.0
+
+    # Maximum jerk [m/s^3] (smoothness limit).
+    jerk_max: 4.0
+
+    # Fixed resampling step of the emitted trajectory [s].
+    resample_dt: 0.05
+
+    # --- planning behaviour ----------------------------------------------------
+
+    # OMPL solver: "informed_rrtstar" (default) or "rrtstar".
+    planner: "informed_rrtstar"
+
+    # Per-attempt solve timeout [s] handed to OMPL. 4.0 s (was 2.0): with
+    # the segment-bulge fix the post-check no longer rejects every solve, so
+    # extra solve time now goes into finding cleaner paths through clutter
+    # (e.g. threading the column grid) instead of being wasted on doomed
+    # attempts. Doomed requests (start/goal in keep-out, too low) fail in
+    # <1 s via the pre-checks regardless of this timeout.
+    plan_timeout: 4.0
+
+    # Extra internal retries when the post-plan re-check still finds
+    # collisions; each attempt inflates the clearance sphere by
+    # replan_radius_scale (0.45 -> 0.675 -> 1.0125 m).
+    replan_max_attempts: 2
+    replan_radius_scale: 1.5
+
+    # Padding [m] added around the OctoMap bounds to build the planning space.
+    workspace_margin: 2.0
+
+    # --- explicit planning bounds (only used when use_bounds_param: true) -----
+
+    # When false (default), the planning space is derived from the live
+    # OctoMap bounds + workspace_margin. When true, the fixed bounds below
+    # are used instead.
+    use_bounds_param: false
+
+    # Planning box corners [m] (map frame).
+    bounds_min_x: -10.0
+    bounds_min_y: -10.0
+    bounds_min_z: -0.5
+    bounds_max_x: 10.0
+    bounds_max_y: 10.0
+    bounds_max_z: 5.0
+
+    # --- interfaces ---------------------------------------------------------------
+
+    # OctoMap input (ColorOcTree from RTAB-Map; TRANSIENT_LOCAL, so the
+    # latched map is picked up even if published before this node starts).
+    octomap_topic: "/octomap_binary"
+
+    # Planned Trajectory3D output (consumed by mavlink_cmd_node's LOCAL_NED
+    # position executor).
+    traj_topic: "/traj3d/trajectory"
+
+    # Smoothed path output (waypoints, for visualization/audit).
+    path_topic: "/traj3d/path"

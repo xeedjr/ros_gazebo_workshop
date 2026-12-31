@@ -1,0 +1,40 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.ros.org/schema/package_format3.xsd"?>
+<package format="3">
+  <name>fpv_3d_nav</name>
+  <version>0.1.0</version>
+  <description>
+    True 3D navigation for the iris_fpv ArduPilot SITL stack: volumetric
+    collision-free planning over RTAB-Map's live OctoMap (OMPL) executed via
+    MAVLink SET_POSITION_TARGET_LOCAL_NED position streaming. Carries the shared
+    Trajectory3D message + PlanPath action and the C++ path_planner_3d node
+    (Phase B). See TRUE_3D_NAVIGATION_PLAN.md.
+  </description>
+  <maintainer email="bogdan@todo.todo">bogdan</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>rosidl_default_generators</buildtool_depend>
+  <exec_depend>rosidl_default_runtime</exec_depend>
+  <member_of_group>rosidl_interface_packages</member_of_group>
+
+  <depend>std_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <!-- nav_msgs/Path mirror of the planned trajectory for RViz (C2). -->
+  <depend>nav_msgs</depend>
+<depend>action_msgs</depend>
+
+  <!-- Phase B: path_planner_3d node (OMPL over live OctoMap + PlanPath action). -->
+  <depend>rclcpp</depend>
+  <depend>rclcpp_action</depend>
+  <depend>octomap_msgs</depend>
+  <depend>tf2</depend>
+  <depend>tf2_ros</depend>
+  <!-- OMPL (ros-jazzy-ompl) and OctoMap (liboctomap-dev) are system libraries
+       resolved via CMake find_package(ompl) / find_package(octomap); provided by
+       the base image, no rosdep key required here. -->
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

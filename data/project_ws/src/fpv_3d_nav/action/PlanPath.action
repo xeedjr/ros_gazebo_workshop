@@ -1,0 +1,16 @@
+# Plan a collision-free 3-D trajectory to a goal (TRUE_3D_NAVIGATION_PLAN.md
+# section 4.3). Served by path_planner_3d (Phase B); the goal frame is "map".
+
+# Goal
+geometry_msgs/PoseStamped goal      # frame map; position + optional yaw
+float64 goal_tolerance_xy           # default 0.4 (matches SimpleGoalChecker)
+float64 goal_tolerance_z            # default 0.3 (matches alt_tolerance)
+float64 plan_timeout                # default 10.0
+---
+# Result
+bool success
+string message
+Trajectory3D trajectory
+---
+# Feedback
+string status                       # "planning" / "simplifying" / "parameterizing"

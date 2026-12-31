@@ -1,0 +1,118 @@
+# ============================================================================
+# nav_goal_node -- goal orchestrator / flight sequencer (package: fpv_ardupilot)
+# ============================================================================
+# Turns a single goal pose into a complete autonomous flight against the FPV
+# ArduPilot SITL drone:
+#   /nav/goal -> arm -> take off to goal altitude -> GUIDED -> /traj3d/plan
+#   (OMPL over the live OctoMap) -> Trajectory3D streamed by mavlink_cmd_node
+#   -> goal check via TF map->base_link -> LOITER hold (or land).
+#
+# Parameters are read ONCE at node startup. After editing, restart the
+# simulation (build2.sh rebuilds and relaunches on container start).
+#
+# Started by ardupilot.launch.py when nav2_3d:=true at t=60 s. Values below
+# are the effective defaults previously compiled into nav_goal_node.py.
+
+nav_goal_node:
+  ros__parameters:
+    # --- interfaces -----------------------------------------------------------
+
+    # Goal input: geometry_msgs/PoseStamped, frame "map"; x/y = target
+    # position [m], z = altitude AGL [m] (z < 0.05 falls back to cruise_alt).
+    goal_topic: "/nav/goal"
+
+    # Human-readable progress text (std_msgs/String); rendered in RViz by
+    # planner_status_node.
+    status_topic: "/nav/status"
+
+    # 3-D planner action server (fpv_3d_nav/action/PlanPath).
+    plan_action: "/traj3d/plan"
+
+    # MAVLink service/topic interfaces (provided by mavlink_cmd_node).
+    arm_service: "/mav/arm"          # std_srvs/SetBool -- arm the copter
+    land_service: "/mav/land"        # std_srvs/Trigger -- land (auto_land only)
+    takeoff_topic: "/mav/takeoff"    # std_msgs/Float32 -- climb target AGL [m]
+    mode_topic: "/mav/mode"          # std_msgs/String  -- GUIDED / LOITER
+    rel_alt_topic: "/mav/rel_alt"    # std_msgs/Float32 -- current altitude AGL [m]
+
+    # Expected frame_id of incoming goals; anything else logs a warning.
+    goal_frame: "map"
+
+    # Executor's expected wall-clock execution duration [s] (TRANSIENT_LOCAL
+    # QoS), used to size the arrival deadline.
+    traj_duration_topic: "/traj3d/duration"
+
+    # --- flight tuning -------------------------------------------------------------
+
+    # Altitude clamp [m AGL] applied to the goal z before takeoff/planning.
+    min_alt: 0.8
+    max_alt: 10.0
+
+    # Altitude used when the goal z is ~0 (no meaningful altitude given) [m AGL].
+    cruise_alt: 2.0
+
+    # Goal-reached tolerances:
+    alt_tolerance: 0.30    # |z error| that counts as reached [m]
+    goal_tol_xy: 0.4       # horizontal (xy) distance that counts as reached [m]
+
+    # Map-frame z of the ground [m]; the planner goal z = ground_z + AGL
+    # (TRUE_3D_NAVIGATION_PLAN.md section 4.6).
+    ground_z: 0.0
+
+    # --- planning retries (outer loop around path_planner_3d) ------------------------
+
+    # PlanPath goal field [s]; 0 = planner default (path_planner_3d
+    # plan_timeout).
+    plan_timeout: 0.0
+
+    # Extra PlanPath requests after a failure before giving up (the planner
+    # also replans internally with inflated clearance -- path_planner_3d
+    # replan_max_attempts). Each retry gets a fresh OctoMap snapshot.
+    plan_retries: 2
+
+    # Pause between planning retries [s].
+    plan_retry_delay: 2.0
+
+    # --- watchdogs / behaviour -----------------------------------------------------------
+
+    # Extra seconds after trajectory end to physically reach the goal before
+    # declaring failure.
+    settle_timeout: 10.0
+
+    # Give up taking off after this many seconds (then hold in LOITER).
+    takeoff_timeout: 40.0
+
+    # Give up the whole navigation after this many seconds.
+    nav_timeout: 240.0
+
+    # true = land after arrival; false = hold position in LOITER (default).
+    auto_land: false
+
+    # --- replanning on map update ------------------------------------------------
+
+    # While executing, re-request the plan from the CURRENT position whenever
+    # RTAB-Map updates the OctoMap (the drone keeps flying the previous
+    # trajectory until the new one is delivered, so the flight never pauses).
+    # A manual /mav/move takeover disables replanning for the goal.
+    replan_on_map_update: true
+
+    # Map-update source watched for replanning (same topic the 3-D planner
+    # consumes; octomap_msgs/Octomap, RELIABLE + TRANSIENT_LOCAL).
+    octomap_topic: "/octomap_binary"
+
+    # Minimum time between replan requests [s] (throttles map-update storms;
+    # one solve at a time, so the effective rate is also bounded by the
+    # planner's solve time).
+    replan_min_interval: 1.0
+
+    # Maximum replans per goal; 0 = unlimited (arrival / nav_timeout still
+    # end the navigation).
+    replan_max: 0
+
+    # When a map-update replan FAILS (a new obstacle appeared on the current
+    # path and no collision-free route was found), HOLD position (LOITER)
+    # instead of continuing to fly the now-invalid previous trajectory. This
+    # is the safety net that stops the copter from flying into a freshly
+    # mapped obstacle (2026-12-31 crash). Set false to restore the old
+    # "continue on the previous trajectory" behaviour.
+    stop_on_replan_failure: true

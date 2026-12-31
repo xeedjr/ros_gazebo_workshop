@@ -1,0 +1,38 @@
+# ============================================================================
+# rtabmap_gps_node -- RTAB-Map pose -> home-relative NED "GPS" injection
+# ============================================================================
+# Phase 2 (launched when rtabmap_gps:=true): listens to the RTAB-Map TF tree
+# (map -> odom -> base_link), latches the first valid map->base_link transform
+# as the map origin, and publishes
+#
+#     ned = origin_ned + R_align * (p_map - p_map_latched)
+#
+# on /rtabmap_gps/ned -> bridged to the vendored ArduPilotPlugin's
+# external_position input -> reported to ArduPilot SITL as the vehicle NED
+# position. The SLAM estimate thus becomes SITL's simulated GPS (mirrors the
+# real-hardware topology: FC flies, ROS provides the map position).
+# Attitude is unaffected (still from the IMU/physics).
+#
+# Parameters are read ONCE at node startup. After editing, restart the
+# simulation (build2.sh rebuilds and relaunches on container start).
+
+rtabmap_gps_node:
+  ros__parameters:
+    # TF frames read from the RTAB-Map tree.
+    map_frame: "map"
+    base_frame: "base_link"
+
+    # NED position [m] of the map origin (coarse offset only -- the plugin's
+    # offset latch makes this largely moot).
+    origin_ned: [0.0, 0.0, 0.0]
+
+    # roll/pitch/yaw [deg] mapping map-frame axes onto NED axes.
+    # Default [0, 180, -90] = ENU -> NED for the iris spawn orientation
+    # (map +x east -> NED +y, map +y north -> NED +x, map +z up -> NED -z).
+    # Recalibrate ONLY if the spawn yaw/geometry changes -- verify by
+    # comparing /mav/fix with actual motion: moving +1 m forward should move
+    # the reported position 1 m along the NED direction the nose points.
+    align_rpy_deg: [0.0, 180.0, -90.0]
+
+    # Publish rate [Hz].
+    rate_hz: 10.0

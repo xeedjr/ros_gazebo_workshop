@@ -5,9 +5,11 @@
   <version>0.1.0</version>
   <description>
     MAVLink bridge nodes for the ArduPilot SITL FPV stack:
-    mavlink_cmd_node (high-level commands + joystick RC override) and
-    rtabmap_gps_node (RTAB-Map map position -> NED pose for SITL GPS
-    injection, Phase 2).
+    mavlink_cmd_node (high-level commands + joystick RC override + 3-D
+    trajectory LOCAL_NED position executor), rtabmap_gps_node (RTAB-Map map
+    position -> NED pose for SITL GPS injection, Phase 2), nav_goal_node
+    (goal orchestration) and synthetic_traj_node (Phase A 3-D test
+    trajectories).
   </description>
   <maintainer email="bogdan@todo.todo">bogdan</maintainer>
   <license>Apache-2.0</license>
@@ -18,9 +20,14 @@
   <depend>sensor_msgs</depend>
   <depend>geometry_msgs</depend>
   <depend>tf2_ros</depend>
-  <!-- nav_goal_node: Nav2 NavigateToPose action client + goal status -->
-  <depend>nav2_msgs</depend>
+  <!-- nav_goal_node: PlanPath action client + GoalStatus -->
   <depend>action_msgs</depend>
+  <!-- nav_goal_node: in-flight replanning watches /octomap_binary updates -->
+  <depend>octomap_msgs</depend>
+  <!-- planner_status_node: TEXT_VIEW_FACING markers for RViz. -->
+  <depend>visualization_msgs</depend>
+  <!-- 3-D trajectory executor + synthetic publisher (Phase A): Trajectory3D -->
+  <depend>fpv_3d_nav</depend>
 
   <!-- pymavlink is installed via pip in the Docker image (see Dockerfile);
        it is not a rosdep key and must not be listed as a dependency here. -->

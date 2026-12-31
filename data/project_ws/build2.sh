@@ -61,4 +61,5 @@ export LD_LIBRARY_PATH=/opt/opencv-cuda/lib:$LD_LIBRARY_PATH
 # (word-split); compose.sim.yaml defaults it to rtabmap_gps:=true so the
 # normal entrypoint runs Phase 2 (SLAM position as SITL GPS). Disable with:
 #   SIM_LAUNCH_ARGS="" ./start_sim.sh
+echo "[build2-debug] argc=$# argv=[$*] SIM=[${SIM_LAUNCH_ARGS:-}]"
 ros2 launch ros_gz_example_bringup ardupilot.launch.py ${SIM_LAUNCH_ARGS:-} "$@"
