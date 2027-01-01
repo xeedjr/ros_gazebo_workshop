@@ -28,6 +28,9 @@ Panels:
     Name: Time
     SyncMode: 0
     SyncSource: ""
+  - Class: fpv_rviz_plugins/Nav3DStatusPanel
+    Name: 3D Nav Status
+    status_topic: /nav/status
 Visualization Manager:
   Class: ""
   Displays:
@@ -48,18 +51,6 @@ Visualization Manager:
       Plane: XY
       Plane Cell Count: 10
       Reference Frame: <Fixed Frame>
-      Value: true
-    - Alpha: 0.5
-      Class: rviz_default_plugins/Octomap
-      Enabled: true
-      Name: Octomap
-      Topic:
-        Depth: 5
-        Durability Policy: Transient Local
-        Filter size: 10
-        History Policy: Keep Last
-        Reliability Policy: Reliable
-        Value: /octomap_binary
       Value: true
     - Alpha: 1
       Class: rviz_default_plugins/RobotModel
@@ -226,7 +217,7 @@ Visualization Manager:
         Filter size: 10
         History Policy: Keep Last
         Reliability Policy: Reliable
-        Value: /octomap_binary
+        Value: /octomap_filtered_binary
       Use Fixed Frame: true
       Voxel Alpha: 1
       Voxel Coloring: Cell Color
@@ -262,13 +253,27 @@ Visualization Manager:
       Value: true
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
-      Marker Topic:
+      Topic:
         Depth: 5
-        Durability Policy: Volatile
+        Durability Policy: Transient Local
         History Policy: Keep Last
         Reliability Policy: Reliable
-        Value: /planner_status
-      Name: Planner Status
+        Value: /traj3d/path_history
+      Name: Planner Path History
+      Namespaces: {}
+      Queue Size: 100
+      Transport Hint: raw
+      Unreliable: false
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Topic:
+        Depth: 5
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /traj3d/failed_path
+      Name: Failed Paths
       Namespaces: {}
       Queue Size: 100
       Transport Hint: raw

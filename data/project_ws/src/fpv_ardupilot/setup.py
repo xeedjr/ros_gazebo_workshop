@@ -28,6 +28,7 @@ setup(
             'goal_bridge_node = fpv_ardupilot.goal_bridge_node:main',
             'synthetic_traj_node = fpv_ardupilot.synthetic_traj_node:main',
             'planner_status_node = fpv_ardupilot.planner_status_node:main',
+            'planner_path_history_node = fpv_ardupilot.planner_path_history_node:main',
             'random_goal_node = fpv_ardupilot.random_goal_node:main',
         ],
     },

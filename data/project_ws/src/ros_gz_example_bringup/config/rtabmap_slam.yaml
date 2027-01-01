@@ -32,6 +32,22 @@ rtabmap:
     # Grid/MaxObstacleHeight: "0.35"   # (previously commented out in launch)
     Grid/CellSize: "0.05"        # string! occupancy grid cell size [m]
 
+    # --- probabilistic occupancy model (OctoMap + global grid) --------------
+    # Cells are updated with a log-odds inverse sensor model: each occupied
+    # observation adds logodds(ProbHit), each free observation logodds(ProbMiss),
+    # clamped to [ProbClampingMin, ProbClampingMax]. The defaults (ProbHit 0.7,
+    # clamp max 0.971) saturate after 5 hits -- real obstacles AND
+    # deterministic stereo-noise specks (re-hit every keyframe from a stable
+    # viewpoint) all end up at the same 0.971, so the map carries no per-cell
+    # confidence (uniform colour in viewers) and nothing can threshold noise
+    # away. Slower hits + a wider clamp keep weak evidence in a lower band
+    # (1 hit -> 0.55, 5 -> 0.78, 10 -> 0.92, ~26 -> 0.995) while obstacles
+    # observed from many keyframes still saturate; pair with
+    # path_planner_3d's min_occupancy (0.8). Shared with the 2-D /map grid.
+    GridGlobal/ProbHit: "0.55"
+    GridGlobal/ProbMiss: "0.3"
+    GridGlobal/ProbClampingMax: "0.995"
+
     ORB/Gpu: "true"              # string! ORB extraction on GPU
 
     # --- loop closure / graph optimisation -----------------------------------

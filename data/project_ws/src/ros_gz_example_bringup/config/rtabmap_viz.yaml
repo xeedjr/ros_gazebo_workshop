@@ -28,6 +28,14 @@ rtabmap_viz:
     Grid/CellSize: "0.05"
     ORB/Gpu: "true"
 
+    # Graded occupancy model -- keep in sync with rtabmap_slam.yaml (see the
+    # long comment there): slow hit saturation + wide clamp so noise cells
+    # stay below path_planner_3d's min_occupancy (0.8) while real obstacles
+    # saturate near 0.995.
+    GridGlobal/ProbHit: "0.55"
+    GridGlobal/ProbMiss: "0.3"
+    GridGlobal/ProbClampingMax: "0.995"
+
     RGBD/ProximityPathFilteringRadius: "2.0"
     Vis/PnPVarianceMedianRatio: "2"
     RGBD/OptimizeMaxErrorRepairRadius: "5.0"

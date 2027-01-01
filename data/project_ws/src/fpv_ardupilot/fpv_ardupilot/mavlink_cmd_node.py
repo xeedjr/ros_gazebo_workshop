@@ -16,6 +16,14 @@ Topics (subscriptions)
                                             (LOITER is ArduPilot's position hold)
     /mav/takeoff  (std_msgs/msg/Float32)    takeoff altitude [m above home]
                                             (MAV_CMD_NAV_TAKEOFF, param7)
+    /mav/yaw      (std_msgs/msg/Float32)    in-place yaw turn [deg, + =
+                                            clockwise] -> MAV_CMD_CONDITION_YAW
+                                            relative offset (planning-failure
+                                            recovery from nav_goal_node); the
+                                            3-D executor is released first so
+                                            its yaw setpoints cannot fight the
+                                            turn; GUIDED position hold keeps
+                                            the copter in place
     /mav/move     (geometry_msgs/msg/Vector3) body-frame move (fwd, right, up)
                                             -> SET_POSITION_TARGET_GLOBAL_INT
     /traj3d/trajectory (fpv_3d_nav/msg/Trajectory3D)  3-D trajectory executor
@@ -40,6 +48,9 @@ Parameters
                             mode via ArduPilot's RC mode channels)
     roll_axis/pitch_axis/throttle_axis/yaw_axis (int) Joy axis indices,
                             mode-2 defaults 0/1/3/2
+    yaw_rate_dps    (double) /mav/yaw in-place turn rate [deg/s] used as
+                             MAV_CMD_CONDITION_YAW param2, default 30
+                             (0 = ArduPilot default slew rate)
     traj3d_enabled    (bool)   3-D trajectory executor on/off, default true
     traj3d_topic      (str)    Trajectory3D topic consumed,
                                default "/traj3d/trajectory"
@@ -142,6 +153,8 @@ class MavlinkCmdNode(Traj3DExecutorMixin, Node):
         self.declare_parameter('pitch_axis', 1)
         self.declare_parameter('throttle_axis', 3)
         self.declare_parameter('yaw_axis', 2)
+        # In-place yaw turn rate for /mav/yaw (MAV_CMD_CONDITION_YAW param2).
+        self.declare_parameter('yaw_rate_dps', 30.0)
 
         self._uri = self.get_parameter('mavlink_uri').value
         self._source_system = int(self.get_parameter('source_system').value)
@@ -174,6 +187,7 @@ class MavlinkCmdNode(Traj3DExecutorMixin, Node):
         self.create_subscription(String, '/mav/mode', self._mode_cb, 10)
         self.create_subscription(Float32, '/mav/takeoff', self._takeoff_cb, 10)
         self.create_subscription(Vector3, '/mav/move', self._move_cb, 10)
+        self.create_subscription(Float32, '/mav/yaw', self._yaw_cb, 10)
         self.create_service(SetBool, '/mav/arm', self._arm_srv)
         self.create_service(Trigger, '/mav/land', self._land_srv)
 
@@ -389,6 +403,45 @@ class MavlinkCmdNode(Traj3DExecutorMixin, Node):
             self.get_logger().info(
                 'move fwd=%.2f right=%.2f up=%.2f -> tgt(%.7f, %.7f) yaw=%.0fdeg'
                 % (f, r, u, tgt_lat, tgt_lon, math.degrees(yaw)))
+
+    def _yaw_cb(self, msg):
+        # In-place yaw turn (planning-failure recovery from nav_goal_node).
+        # MAV_CMD_CONDITION_YAW is a COMMAND_INT command:
+        #   param1: turn magnitude [deg] (handler requires 0..360)
+        #   param2: turn rate [deg/s] (<=0 -> ArduPilot default slew rate)
+        #   param3: direction (-1 ccw, +1 cw)
+        #   param4: 1 = RELATIVE offset from the current heading
+        # ArduPilot executes it via auto_yaw (AutoYaw::Mode::FIXED) while the
+        # GUIDED position controller keeps holding the last position target,
+        # so the copter rotates in place.
+        #
+        # Release the 3-D trajectory executor FIRST: while it streams
+        # (following/holding) its position setpoints re-command yaw every
+        # cycle and would fight the turn. After the cancel no setpoints are
+        # streamed and GUIDED holds position on its own.
+        deg = float(msg.data)
+        if abs(deg) < 1e-6:
+            return
+        self._traj3d_cancel('in-place yaw command')
+        with self._lock:
+            master = self._master
+            if master is None:
+                self.get_logger().warn('yaw: not connected')
+                return
+            master.mav.command_int_send(
+                1, 1,
+                mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+                mavutil.mavlink.MAV_CMD_CONDITION_YAW,
+                0,                          # current (ignored)
+                0,                          # autocontinue
+                abs(deg) % 360.0,           # param1: magnitude [deg]
+                float(self.get_parameter('yaw_rate_dps').value),  # param2
+                1.0 if deg >= 0 else -1.0,  # param3: +cw / -ccw
+                1.0,                        # param4: relative
+                0, 0, 0.0)                  # x/y/z (ignored)
+        self.get_logger().info(
+            'yaw: in-place turn %+.0f deg (CONDITION_YAW relative, rate=%.0f '
+            'deg/s)' % (deg, float(self.get_parameter('yaw_rate_dps').value)))
 
     # --------------------------------------------------------------------- RC
 

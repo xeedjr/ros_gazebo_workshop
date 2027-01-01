@@ -1,0 +1,21 @@
+# planner_path_history_node -- keep every planned path visible in RViz.
+#
+# Subscribes to path_planner_3d's /traj3d/path mirror (nav_msgs/Path, one
+# message per successful plan) and republishes the most recent max_paths of
+# them as a MarkerArray (one LINE_LIST per path) on history_topic, rendered
+# by the "Planner Path History" display in fpv.rviz. Older paths fade so the
+# newest plan stands out.
+#
+# Edit + restart the sim to apply (parameters are read at node startup).
+planner_path_history_node:
+  ros__parameters:
+    # Planner's planned-path mirror (path_topic in path_planner_3d.yaml).
+    path_topic: "/traj3d/path"
+    # MarkerArray republished for RViz.
+    history_topic: "/traj3d/path_history"
+    # How many of the most recent planned paths to keep/show.
+    max_paths: 50
+    # Line width of each path polyline [m].
+    line_width: 0.03
+    # Fallback frame if a Path message carries none.
+    fixed_frame: "map"

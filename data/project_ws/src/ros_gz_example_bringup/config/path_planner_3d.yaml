@@ -40,6 +40,27 @@ path_planner_3d:
     #              space and may fail to plan until it is observed)
     unknown_policy: "free"
 
+    # Occupancy probability threshold: a MAPPED OctoMap cell only blocks the
+    # collision sphere when its probability >= this value. NOTE (2027-01-01):
+    # the /octomap_binary wire format is BINARY per node (octomap's
+    # readBinaryNode assigns the reader tree's clamping threshold to every
+    # occupied leaf), so every occupied cell arrives as ~0.971 regardless of
+    # RTAB-Map's GridGlobal sensor model -- a probability threshold cannot
+    # separate noise from obstacles over this topic. Kept as a secondary knob;
+    # the solid-cluster filter below (min_component_voxels) is what actually
+    # rejects stereo-noise specks. traj3d_audit uses the same parameters --
+    # keep the two nodes' values identical.
+    min_occupancy: 0.8
+
+    # Solid-cluster noise filter: an occupied cell only blocks when its
+    # 26-connected component (at tree resolution) has >= this many voxels;
+    # smaller clusters are treated as stereo noise and ignored (see
+    # collision_check.hpp). Measured 2027-01-01 on the column-corridor map:
+    # noise clusters <= 15 voxels, real obstacles (columns, panels, ground)
+    # >= 180 voxels -- 64 sits safely in the gap. traj3d_audit uses the same
+    # parameter -- keep the two values identical.
+    min_component_voxels: 64
+
     # --- trajectory dynamics (time parameterization) -------------------------
 
     # Maximum trajectory speed [m/s].

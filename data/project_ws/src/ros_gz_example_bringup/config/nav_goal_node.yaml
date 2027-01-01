@@ -34,6 +34,7 @@ nav_goal_node:
     takeoff_topic: "/mav/takeoff"    # std_msgs/Float32 -- climb target AGL [m]
     mode_topic: "/mav/mode"          # std_msgs/String  -- GUIDED / LOITER
     rel_alt_topic: "/mav/rel_alt"    # std_msgs/Float32 -- current altitude AGL [m]
+    yaw_topic: "/mav/yaw"            # std_msgs/Float32 -- in-place yaw turn [deg]
 
     # Expected frame_id of incoming goals; anything else logs a warning.
     goal_frame: "map"
@@ -72,6 +73,26 @@ nav_goal_node:
 
     # Pause between planning retries [s].
     plan_retry_delay: 2.0
+
+    # --- planning-failure recovery turn ("failed 3x -> turn 90 -> replan") -------
+
+    # After this many CONSECUTIVE PlanPath failures the copter turns
+    # plan_turn_deg degrees IN PLACE (MAV_CMD_CONDITION_YAW via /mav/yaw) so
+    # the front-facing stereo camera observes -- and RTAB-Map maps -- a new
+    # sector, then re-plans with a fresh retry budget. 0 disables the turn.
+    plan_fail_turn_threshold: 3
+
+    # In-place recovery turn angle [deg]; + = clockwise (ArduPilot NED yaw),
+    # - = counter-clockwise. 0 disables the turn.
+    plan_turn_deg: 90.0
+
+    # Maximum recovery turns per goal; 0 = unlimited (nav_timeout is still
+    # the hard cap on the whole navigation).
+    plan_turn_max: 0
+
+    # Seconds to hold after the turn before re-planning, so the camera /
+    # SLAM can map the new heading first. 0 = re-plan immediately.
+    plan_turn_settle: 1.0
 
     # --- watchdogs / behaviour -----------------------------------------------------------
 

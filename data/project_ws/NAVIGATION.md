@@ -321,6 +321,51 @@ in `fpv.rviz`:
 Diagnosing a goal that "did not work": read the NAV line — it names the exact
 failure.
 
+### 6.3 "3D Nav Status" side panel in RViz
+
+The `fpv_rviz_plugins/Nav3DStatusPanel` plugin (package `src/fpv_rviz_plugins/`)
+adds a dockable side panel (auto-added by `fpv.rviz`; also available via
+RViz > Panels > New Panel) showing the same information as the 3-D markers,
+always visible regardless of the camera view:
+
+- the latest `/nav/status` text, colour-coded with the same keyword
+  classification as the markers (red = failure, green = arrived, yellow = in
+  progress, grey = idle) plus a staleness age;
+- liveness of the whole nav chain: `path_planner_3d`, `nav_goal_node`,
+  `planner_status_node`, `goal_bridge_node`, `octomap_filter_node`.
+
+The status topic is editable in the panel (Enter applies; the choice is saved
+with the RViz config).
+
+### 6.4 Failure paths in RViz ("Failed Paths" display)
+
+When a PlanPath goal fails, `path_planner_3d` publishes the rejected attempt
+as markers on `/traj3d/failed_path` (MarkerArray, rendered by the "Failed
+Paths" display in `fpv.rviz`):
+
+- a red polyline per rejected candidate — the resampled trajectory that failed
+  the post-plan collision re-check (one per attempt, including the raw-path
+  fallback);
+- orange spheres on the individual colliding samples;
+- a yellow dot + red reason text at the focus point: the collision centroid,
+  the requested goal (goal-in-keep-out / OMPL timeout) or the start
+  (start-in-keep-out / too low).
+
+Markers persist until the next goal request clears them (DELETEALL).
+
+### 6.5 OctoMap noise filter (`octomap_filter_node`)
+
+RTAB-Map's raw OctoMap contains stereo-noise blobs (small occupied clusters).
+`octomap_filter_node` (package `fpv_3d_nav`, started unconditionally at t=30 s)
+republishes it on `/octomap_filtered_binary` with clusters smaller than
+`min_component_voxels` (64, same solid-cluster criterion as the planner's
+collision filter — see `src/fpv_3d_nav/src/collision_check.hpp`) marked free.
+The `fpv.rviz` Octomap displays subscribe to the filtered topic, so the
+displayed map matches what `path_planner_3d` actually avoids. The planner
+itself keeps consuming the raw map (it applies the same filter internally);
+config: `config/octomap_filter_node.yaml` — keep
+`min_component_voxels` identical to `path_planner_3d.yaml`.
+
 ---
 
 ## 7. Abort, emergency, landing
@@ -568,8 +613,10 @@ rebuild with `colcon build <pkg>` and restart via `./start_sim.sh`.
 | `src/fpv_ardupilot/fpv_ardupilot/goal_bridge_node.py` | RViz "2D Goal Pose" -> `/nav/goal` bridge (section 4.1) |
 | `src/fpv_ardupilot/fpv_ardupilot/synthetic_traj_node.py` | parametric 3-D test trajectories (Phase A spike) |
 | `src/fpv_ardupilot/fpv_ardupilot/random_goal_node.py` + `random_goal.py` | random goal sampler |
-| `src/fpv_3d_nav/` | true 3-D nav package: Trajectory3D/PlanPath interfaces, `path_planner_3d` (OMPL over the live OctoMap), `traj3d_audit` (post-hoc collision audit) |
-| `src/ros_gz_example_bringup/launch/ardupilot.launch.py` | nav wiring: `nav2_3d:=` arg, t=60s nav group, t=0 goal_bridge |
+| `src/fpv_3d_nav/` | true 3-D nav package: Trajectory3D/PlanPath interfaces, `path_planner_3d` (OMPL over the live OctoMap + failure-path markers), `octomap_filter_node` (noise-blob filter, section 6.5), `traj3d_audit` (post-hoc collision audit) |
+| `src/fpv_rviz_plugins/` | RViz panel plugins: `Nav3DStatusPanel` side panel (section 6.3) |
+| `src/ros_gz_example_bringup/launch/ardupilot.launch.py` | nav wiring: `nav2_3d:=` arg, t=60s nav group, t=30s octomap_filter, t=0 goal_bridge |
+| `src/ros_gz_example_bringup/config/octomap_filter_node.yaml` | OctoMap noise-filter tuning (section 6.5) |
 | `scripts/random_goal_campaign.py` | random-goal campaign runner |
 
 Removed 2026-12-30 (Nav2 2-D): `src/ros_gz_example_bringup/config/nav2_params_fpv.yaml`,
@@ -604,8 +651,10 @@ Limitations / extension points:
   no physical counterpart around the copter; the planner then rejects every
   path from that position ("stranded"). Mitigations: fly/climb out (manual
   takeover), restart the stack for a fresh map, avoid low hovers in clutter,
-  and watch the RViz **Octomap** display for ghosts. A mapping-side fix
-  (RTAB-Map occupancy raytrace clearing / min cluster size / stereo min-range
-  crop) is a candidate follow-up.
+  and watch the RViz **Octomap** display for ghosts. The display now shows the
+  denoised map (`octomap_filter_node`, section 6.5 — small clusters are
+  removed with the same criterion the planner's collision check uses), but the
+  ghost-cell root cause is on the mapping side (RTAB-Map occupancy raytrace
+  clearing / stereo min-range crop) and remains a candidate follow-up.
 - No terrain following; goals are point-to-point in the map frame.
 - `auto_land` defaults to false (LOITER hold at the goal).

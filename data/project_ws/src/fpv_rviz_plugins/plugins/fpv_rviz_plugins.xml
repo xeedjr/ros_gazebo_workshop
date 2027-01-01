@@ -1,0 +1,7 @@
+<library path="fpv_rviz_plugins">
+  <class name="fpv_rviz_plugins/Nav3DStatusPanel"
+         type="fpv_rviz_plugins::Nav3DStatusPanel"
+         base_class_type="rviz_common::Panel">
+    <description>Live status of the 3-D navigation stack: /nav/status text (colour-coded) + liveness of the nav-chain nodes.</description>
+  </class>
+</library>

@@ -1,0 +1,36 @@
+# ============================================================================
+# octomap_filter_node -- OctoMap noise-blob filter (package: fpv_3d_nav)
+# ============================================================================
+# Republishes RTAB-Map's live OctoMap with small occupied clusters removed,
+# so the map shown in RViz matches what path_planner_3d actually avoids:
+# occupied voxels whose 26-connected component has >= min_component_voxels
+# voxels are kept ("solid"); smaller clusters (stereo-noise specks) are
+# marked free. Same solid-cluster criterion as the planner's collision
+# filter (fpv_3d_nav/src/collision_check.hpp).
+#
+# The planner itself keeps subscribing to the RAW map and applies the filter
+# internally; this node only serves the DISPLAY (fpv.rviz Octomap displays
+# subscribe to filtered_topic) and any other consumer that wants a denoised
+# map.
+#
+# Parameters are read ONCE at node startup. After editing, restart the
+# simulation (build2.sh rebuilds and relaunches on container start).
+#
+# Started by ardupilot.launch.py unconditionally at t=30 s (with the SLAM
+# stack; useful even without nav2_3d:=true).
+
+octomap_filter_node:
+  ros__parameters:
+    # Input map (ColorOcTree from RTAB-Map; RELIABLE + TRANSIENT_LOCAL).
+    octomap_topic: "/octomap_binary"
+
+    # Denoised output (same QoS; fpv.rviz Octomap displays subscribe here).
+    filtered_topic: "/octomap_filtered_binary"
+
+    # Solid-cluster noise filter: an occupied cell only survives when its
+    # 26-connected component (at tree resolution) has >= this many voxels;
+    # smaller clusters are treated as stereo noise and marked free.
+    # KEEP IDENTICAL to path_planner_3d.min_component_voxels -- measured
+    # 2027-01-01 on the column-corridor map: noise clusters <= 15 voxels,
+    # real obstacles (columns, panels, ground) >= 180 voxels.
+    min_component_voxels: 64

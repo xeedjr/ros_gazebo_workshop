@@ -19,6 +19,8 @@ find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(ompl REQUIRED)
 find_package(octomap REQUIRED)
+# Failure-path markers (path_planner_3d -> fpv.rviz "Failed Paths" display).
+find_package(visualization_msgs REQUIRED)
 
 # Shared 3-D trajectory message + planning action (TRUE_3D_NAVIGATION_PLAN.md
 # section 4.3). Consumed by fpv_ardupilot (executor + synthetic trajectory
@@ -46,6 +48,7 @@ ament_target_dependencies(path_planner_3d
   rclcpp_action
   octomap_msgs
   nav_msgs
+  visualization_msgs
   tf2
   tf2_ros
 )
@@ -70,7 +73,23 @@ ament_target_dependencies(traj3d_audit
 )
 target_link_libraries(traj3d_audit ${cpp_typesupport_target})
 
-install(TARGETS path_planner_3d traj3d_audit
+# octomap_filter_node: republishes RTAB-Map's OctoMap with small occupied
+# clusters (stereo-noise blobs) removed -- the same solid-cluster criterion
+# path_planner_3d uses for collision checks -- so the map displayed in RViz
+# matches what the planner avoids. Consumed by the fpv.rviz Octomap displays.
+add_executable(octomap_filter_node src/octomap_filter_node.cpp)
+target_include_directories(octomap_filter_node PRIVATE
+  ${OCTOMAP_INCLUDE_DIRS}
+)
+target_link_libraries(octomap_filter_node
+  ${OCTOMAP_LIBRARIES}
+)
+ament_target_dependencies(octomap_filter_node
+  rclcpp
+  octomap_msgs
+)
+
+install(TARGETS path_planner_3d traj3d_audit octomap_filter_node
   DESTINATION lib/${PROJECT_NAME}
 )
 

@@ -51,12 +51,15 @@ private:
   // --- parameters ---
   double robot_radius_;
   std::string unknown_policy_;
+  double min_occupancy_;
+  int min_component_voxels_;
   std::string octomap_topic_;
   std::string traj_topic_;
   double wait_timeout_;
 
   // --- state ---
   std::shared_ptr<octomap::ColorOcTree> tree_;
+  std::shared_ptr<const std::unordered_set<uint64_t>> solid_voxels_;
   fpv_3d_nav::msg::Trajectory3D::SharedPtr traj_;
   bool audited_ = false;
   int result_code_ = 2;  // assume failure until a clean audit proves otherwise
@@ -74,6 +77,12 @@ Traj3dAudit::Traj3dAudit(const rclcpp::NodeOptions & options)
 {
   robot_radius_ = declare_parameter("robot_radius", 0.45);
   unknown_policy_ = declare_parameter("unknown_policy", std::string("free"));
+  // Must match path_planner_3d's min_occupancy (identical collision model).
+  min_occupancy_ = declare_parameter("min_occupancy", 0.8);
+  // Must match path_planner_3d's min_component_voxels (identical collision
+  // model): occupied cells in smaller connected clusters are noise, not
+  // obstacles (the /octomap_binary wire format carries no graded prob).
+  min_component_voxels_ = declare_parameter("min_component_voxels", 64);
   octomap_topic_ = declare_parameter("octomap_topic", std::string("/octomap_binary"));
   traj_topic_ = declare_parameter("traj_topic", std::string("/traj3d/trajectory"));
   wait_timeout_ = declare_parameter("wait_timeout", 30.0);
@@ -95,9 +104,9 @@ Traj3dAudit::Traj3dAudit(const rclcpp::NodeOptions & options)
 
   RCLCPP_INFO(
     get_logger(),
-    "traj3d_audit: waiting for latched %s + %s (robot_radius=%.2f m, policy=%s, timeout=%.0f s)",
+    "traj3d_audit: waiting for latched %s + %s (robot_radius=%.2f m, policy=%s, min_occupancy=%.2f, min_component_voxels=%d, timeout=%.0f s)",
     traj_topic_.c_str(), octomap_topic_.c_str(), robot_radius_,
-    unknown_policy_.c_str(), wait_timeout_);
+    unknown_policy_.c_str(), min_occupancy_, min_component_voxels_, wait_timeout_);
 }
 
 void Traj3dAudit::octomapCallback(const octomap_msgs::msg::Octomap::SharedPtr msg)
@@ -117,6 +126,8 @@ void Traj3dAudit::octomapCallback(const octomap_msgs::msg::Octomap::SharedPtr ms
     return;
   }
   tree_ = std::shared_ptr<octomap::ColorOcTree>(color_tree);
+  solid_voxels_ = std::make_shared<const std::unordered_set<uint64_t>>(
+    buildSolidVoxels(tree_, min_component_voxels_));
   RCLCPP_INFO(get_logger(), "octomap received (resolution %.3f m)", tree_->getResolution());
   runAudit();
 }
@@ -174,7 +185,8 @@ void Traj3dAudit::runAudit()
   size_t first_i = 0;
   std::vector<std::array<double, 3>> coll_pts;  // up to 40, for diagnosis
   for (size_t i = 0; i < n; ++i) {
-    if (!sphereFree(tree_, t.x[i], t.y[i], t.z[i], robot_radius_, unknown_policy_)) {
+    if (!sphereFree(tree_, t.x[i], t.y[i], t.z[i], robot_radius_, unknown_policy_, min_occupancy_,
+                    solid_voxels_ ? solid_voxels_.get() : nullptr)) {
       if (collisions == 0) {
         first_i = i;
       }

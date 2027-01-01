@@ -42,6 +42,17 @@ mavlink_cmd_node:
     throttle_axis: 3
     yaw_axis: 2
 
+    # --- in-place yaw turn (planning-failure recovery) -------------------------
+
+    # /mav/yaw (std_msgs/Float32, signed degrees, + = clockwise) is turned
+    # into a MAV_CMD_CONDITION_YAW relative-offset command (nav_goal_node's
+    # "planner failed N times -> turn -> replan" recovery). The 3-D
+    # trajectory executor is released first so its yaw setpoints cannot fight
+    # the turn; GUIDED position hold keeps the copter in place.
+    # Turn rate [deg/s] (CONDITION_YAW param2); 0 = ArduPilot default slew
+    # rate (ATC_SLEW_YAW).
+    yaw_rate_dps: 30.0
+
     # --- 3-D trajectory executor (traj3d_executor.py) --------------------------
 
     # Master switch for the executor.

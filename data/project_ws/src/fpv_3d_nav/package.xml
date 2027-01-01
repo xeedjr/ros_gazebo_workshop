@@ -22,6 +22,8 @@
   <depend>geometry_msgs</depend>
   <!-- nav_msgs/Path mirror of the planned trajectory for RViz (C2). -->
   <depend>nav_msgs</depend>
+  <!-- Failure-path MarkerArray from path_planner_3d (fpv.rviz display). -->
+  <depend>visualization_msgs</depend>
 <depend>action_msgs</depend>
 
   <!-- Phase B: path_planner_3d node (OMPL over live OctoMap + PlanPath action). -->

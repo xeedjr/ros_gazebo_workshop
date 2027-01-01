@@ -31,6 +31,7 @@
 #include <octomap/octomap.h>
 
 #include <nav_msgs/msg/path.hpp>
+#include <visualization_msgs/msg/marker_array.hpp>
 
 #include "collision_check.hpp"
 
@@ -70,6 +71,26 @@ namespace fpv_3d_nav
 
 struct Point3 { double x, y, z; };
 
+// One rejected planning candidate collected during planToGoal: the
+// resampled samples that failed the post-plan collision re-check, plus the
+// individual colliding samples. Published as RViz markers when the whole
+// PlanPath request fails (see publishFailureMarkers / "Failed Paths"
+// display in fpv.rviz).
+struct RejectedCandidate
+{
+  std::vector<double> x, y, z;
+  std::vector<Point3> collisions;
+};
+
+// Failure details for RViz visualization, collected across all planToGoal
+// attempts of one PlanPath goal.
+struct FailureInfo
+{
+  bool has_focus = false;
+  double focus_x = 0.0, focus_y = 0.0, focus_z = 0.0;
+  std::vector<RejectedCandidate> rejected;
+};
+
 class PathPlanner3D : public rclcpp::Node
 {
 public:
@@ -82,6 +103,7 @@ private:
   // --- octomap ingestion (B2) ---
   void octomapCallback(const octomap_msgs::msg::Octomap::SharedPtr msg);
   std::shared_ptr<octomap::ColorOcTree> getOctreeSnapshot() const;
+  std::shared_ptr<const std::unordered_set<uint64_t>> getSolidSnapshot() const;
 
   // --- PlanPath action server (B5) ---
   rclcpp_action::GoalResponse handle_goal(
@@ -95,7 +117,12 @@ private:
     const geometry_msgs::msg::PoseStamped & goal,
     double tol_xy, double tol_z, double timeout,
     fpv_3d_nav::msg::Trajectory3D & out_traj, std::string & out_message,
-    int attempt = 0);
+    int attempt = 0, FailureInfo * fail = nullptr);
+
+  // RViz failure-path visualization: rejected candidate paths + colliding
+  // samples + reason text as markers on failed_marker_topic (called when a
+  // PlanPath goal fails; the display is cleared at the start of every goal).
+  void publishFailureMarkers(const std::string & reason, const FailureInfo & fail);
 
   bool getStartPose(double & x, double & y, double & z, std::string & err);
 
@@ -106,6 +133,7 @@ private:
   // --- parameters ---
   double robot_radius_;
   std::string unknown_policy_;
+  double min_occupancy_;
   double v_max_, a_max_, jerk_max_;
   double plan_timeout_;
   int replan_max_attempts_;
@@ -121,6 +149,13 @@ private:
   mutable std::mutex octree_mutex_;
   std::shared_ptr<octomap::ColorOcTree> octree_;
   std::atomic<uint64_t> octree_version_{0};
+  // Solid-cluster filter rebuilt with each tree swap: occupied cells whose
+  // 26-connected component has >= min_component_voxels cells block; smaller
+  // clusters are stereo-noise specks. The /octomap_binary wire format is
+  // 2-bit-per-node (graded probabilities never arrive -- see
+  // collision_check.hpp), so this is what separates noise from obstacles.
+  std::shared_ptr<const std::unordered_set<uint64_t>> solid_voxels_;
+  int min_component_voxels_;
 
   // --- TF2 (start state) ---
   tf2_ros::Buffer tf_buffer_;
@@ -130,6 +165,10 @@ private:
   rclcpp::Subscription<octomap_msgs::msg::Octomap>::SharedPtr octomap_sub_;
   rclcpp::Publisher<fpv_3d_nav::msg::Trajectory3D>::SharedPtr traj_pub_;
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
+  // Failure-path markers (see publishFailureMarkers).
+  std::string failed_marker_topic_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr failed_pub_;
+  std::atomic<uint64_t> failure_seq_{0};
   rclcpp_action::Server<PlanPath>::SharedPtr action_server_;
 };
 
@@ -139,6 +178,18 @@ PathPlanner3D::PathPlanner3D(const rclcpp::NodeOptions & options)
 {
   robot_radius_ = declare_parameter("robot_radius", 0.45);
   unknown_policy_ = declare_parameter("unknown_policy", std::string("free"));
+  // Mapped cells block only at/above this occupancy probability (RTAB-Map
+  // log-odds model; see collision_check.hpp). 0.8 ignores weakly observed
+  // stereo-noise specks while real obstacles (saturated ~0.99) still block.
+  // NOTE: over /octomap_binary every occupied cell arrives as ~0.971 (the
+  // wire format is binary), so the solid-cluster filter below is the filter
+  // that actually rejects noise; this threshold is kept as a secondary knob.
+  min_occupancy_ = declare_parameter("min_occupancy", 0.8);
+  // Occupied cells in connected components smaller than this many voxels are
+  // treated as stereo noise and do not block (collision_check.hpp). Real
+  // obstacles in this world (columns, panels, ground) are >=180 voxels at
+  // 5 cm; observed noise clusters are <=15 voxels.
+  min_component_voxels_ = declare_parameter("min_component_voxels", 64);
   v_max_ = declare_parameter("v_max", 0.5);
   a_max_ = declare_parameter("a_max", 2.0);
   jerk_max_ = declare_parameter("jerk_max", 4.0);
@@ -177,6 +228,14 @@ PathPlanner3D::PathPlanner3D(const rclcpp::NodeOptions & options)
   // RViz cannot render the custom Trajectory3D message; mirror the planned
   // samples as a nav_msgs/Path for the fpv.rviz "3D Trajectory" display (C2).
   path_pub_ = create_publisher<nav_msgs::msg::Path>(path_topic_, traj_qos);
+  // Failure-path markers for the fpv.rviz "Failed Paths" display: rejected
+  // candidate paths + colliding samples + reason text, published whenever a
+  // PlanPath goal fails. Same QoS as the trajectory mirror so RViz (Transient
+  // Local) picks up the latest failure even when it starts late.
+  failed_marker_topic_ = declare_parameter(
+    "failed_marker_topic", std::string("/traj3d/failed_path"));
+  failed_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>(
+    failed_marker_topic_, traj_qos);
 
   tf_listener_ = std::make_shared<tf2_ros::TransformListener>(tf_buffer_, this);
 
@@ -188,8 +247,9 @@ PathPlanner3D::PathPlanner3D(const rclcpp::NodeOptions & options)
 
   RCLCPP_INFO(
     get_logger(),
-    "path_planner_3d started (planner=%s robot_radius=%.2f unknown_policy=%s v_max=%.2f a_max=%.2f)",
-    planner_name_.c_str(), robot_radius_, unknown_policy_.c_str(), v_max_, a_max_);
+    "path_planner_3d started (planner=%s robot_radius=%.2f unknown_policy=%s min_occupancy=%.2f min_component_voxels=%d v_max=%.2f a_max=%.2f)",
+    planner_name_.c_str(), robot_radius_, unknown_policy_.c_str(), min_occupancy_,
+    min_component_voxels_, v_max_, a_max_);
 }
 
 void PathPlanner3D::octomapCallback(const octomap_msgs::msg::Octomap::SharedPtr msg)
@@ -208,11 +268,18 @@ void PathPlanner3D::octomapCallback(const octomap_msgs::msg::Octomap::SharedPtr 
     delete tree;
     return;
   }
+  auto new_tree = std::shared_ptr<octomap::ColorOcTree>(color_tree);
+  // Rebuild the solid-cluster filter for the new tree BEFORE swapping (keeps
+  // the map callback short under the mutex; an in-flight plan keeps using its
+  // own snapshot pair).
+  auto new_solid = std::make_shared<const std::unordered_set<uint64_t>>(
+    buildSolidVoxels(new_tree, min_component_voxels_));
   {
     std::lock_guard<std::mutex> lock(octree_mutex_);
     // shared_ptr takes ownership; the previous tree is freed when its last
     // snapshot reference drops (an in-flight plan keeps using its own copy).
-    octree_ = std::shared_ptr<octomap::ColorOcTree>(color_tree);
+    octree_ = new_tree;
+    solid_voxels_ = new_solid;
   }
   const uint64_t version = octree_version_.fetch_add(1) + 1;
   RCLCPP_DEBUG(
@@ -224,6 +291,12 @@ std::shared_ptr<octomap::ColorOcTree> PathPlanner3D::getOctreeSnapshot() const
 {
   std::lock_guard<std::mutex> lock(octree_mutex_);
   return octree_;
+}
+
+std::shared_ptr<const std::unordered_set<uint64_t>> PathPlanner3D::getSolidSnapshot() const
+{
+  std::lock_guard<std::mutex> lock(octree_mutex_);
+  return solid_voxels_;
 }
 
 bool PathPlanner3D::getStartPose(double & x, double & y, double & z, std::string & err)
@@ -263,9 +336,19 @@ void PathPlanner3D::execute(std::shared_ptr<GoalHandle> goal_handle)
 {
   RCLCPP_INFO(get_logger(), "plan goal received");
 
+  // Clear failure markers left over from the previous goal.
+  {
+    visualization_msgs::msg::MarkerArray clear_arr;
+    visualization_msgs::msg::Marker clear;
+    clear.action = visualization_msgs::msg::Marker::DELETEALL;
+    clear_arr.markers.push_back(clear);
+    failed_pub_->publish(clear_arr);
+  }
+
   auto result = std::make_shared<PlanPath::Result>();
   fpv_3d_nav::msg::Trajectory3D traj;
   std::string message;
+  FailureInfo fail;
 
   auto feedback = std::make_shared<PlanPath::Feedback>();
   feedback->status = "planning";
@@ -275,7 +358,7 @@ void PathPlanner3D::execute(std::shared_ptr<GoalHandle> goal_handle)
   const auto t0 = std::chrono::steady_clock::now();
   const bool ok = planToGoal(
     goal_msg->goal, goal_msg->goal_tolerance_xy, goal_msg->goal_tolerance_z,
-    goal_msg->plan_timeout, traj, message);
+    goal_msg->plan_timeout, traj, message, 0, &fail);
   const auto t1 = std::chrono::steady_clock::now();
   const double latency = std::chrono::duration<double>(t1 - t0).count();
 
@@ -283,6 +366,7 @@ void PathPlanner3D::execute(std::shared_ptr<GoalHandle> goal_handle)
     result->success = false;
     result->message = message;
     RCLCPP_WARN(get_logger(), "planning failed (%.2f s): %s", latency, message.c_str());
+    publishFailureMarkers(message, fail);
     goal_handle->abort(result);
     return;
   }
@@ -331,10 +415,21 @@ bool PathPlanner3D::planToGoal(
   const geometry_msgs::msg::PoseStamped & goal,
   double tol_xy, double tol_z, double timeout,
   fpv_3d_nav::msg::Trajectory3D & out_traj, std::string & out_message,
-  int attempt)
+  int attempt, FailureInfo * fail)
 {
   (void)tol_xy;  // goal-region sampling is a follow-up; v1 targets the exact point
   (void)tol_z;
+
+  // Point the RViz failure marker at whatever blocked this request (start,
+  // goal or the collision centroid is added by buildAndCheck's caller).
+  auto setFocus = [fail](double fx, double fy, double fz) {
+    if (fail != nullptr) {
+      fail->has_focus = true;
+      fail->focus_x = fx;
+      fail->focus_y = fy;
+      fail->focus_z = fz;
+    }
+  };
 
   // Re-read v_max per plan so `ros2 param set /path_planner_3d v_max <m/s>`
   // takes effect on the next goal without a restart (same per-goal pattern
@@ -344,8 +439,11 @@ bool PathPlanner3D::planToGoal(
   auto tree = getOctreeSnapshot();
   if (!tree) {
     out_message = "no octomap received yet (is RTAB-Map running and publishing " + octomap_topic_ + "?)";
+    setFocus(goal.pose.position.x, goal.pose.position.y, goal.pose.position.z);
     return false;
   }
+  // Solid-cluster filter matching the tree snapshot (noise specks ignored).
+  auto solid = getSolidSnapshot();
 
   double sx, sy, sz;
   std::string err;
@@ -375,6 +473,7 @@ bool PathPlanner3D::planToGoal(
     out_message = "start too close to the ground (" +
       std::to_string(ground_clear) + " m above the lowest mapped cell, robot "
       "radius " + std::to_string(robot_radius_) + " m) -- climb first";
+    setFocus(sx, sy, sz);
     return false;
   }
   double radius = robot_radius_ * std::pow(replan_radius_scale_, attempt);
@@ -395,17 +494,19 @@ bool PathPlanner3D::planToGoal(
     std::sqrt(radius * radius + 0.25 * planner_range * planner_range) + 0.01;
 
   // --- fail-fast pre-checks (avoid burning solve time on doomed requests) --
-  if (!sphereFree(tree, sx, sy, sz, radius_valid, policy)) {
+  if (!sphereFree(tree, sx, sy, sz, radius_valid, policy, min_occupancy_, solid.get())) {
     out_message = "start inside obstacle keep-out (" +
       std::to_string(radius_valid) + " m sphere at (" +
-      std::to_string(sx) + ", " + std::to_string(sy) + ", " +
-      std::to_string(sz) + ") -- move the copter clear of mapped obstacles";
+      std::to_string(sx) + ", " + std::to_string(sy) + ", " + std::to_string(sz) +
+      ") -- move the copter clear of mapped obstacles";
+    setFocus(sx, sy, sz);
     return false;
   }
   if (!sphereFree(tree, goal.pose.position.x, goal.pose.position.y,
-                  goal.pose.position.z, radius_valid, policy)) {
+                  goal.pose.position.z, radius_valid, policy, min_occupancy_, solid.get())) {
     out_message = "goal inside obstacle keep-out -- click a goal away from "
                   "mapped obstacles";
+    setFocus(goal.pose.position.x, goal.pose.position.y, goal.pose.position.z);
     return false;
   }
 
@@ -452,11 +553,12 @@ bool PathPlanner3D::planToGoal(
   // further from mapped obstacles.
   auto tree_snap = tree;  // keep the snapshot alive for the duration of the solve
   std::atomic<uint64_t> validity_calls{0};
+  const double min_occ = min_occupancy_;  // lambda captures need a plain local
   si->setStateValidityChecker(
-    [tree_snap, radius_valid, policy, &validity_calls](const ob::State * state) -> bool {
+    [tree_snap, solid, radius_valid, policy, min_occ, &validity_calls](const ob::State * state) -> bool {
       validity_calls.fetch_add(1, std::memory_order_relaxed);
       const auto * sv = state->as<ob::RealVectorStateSpace::StateType>();
-      return sphereFree(tree_snap, sv->values[0], sv->values[1], sv->values[2], radius_valid, policy);
+      return sphereFree(tree_snap, sv->values[0], sv->values[1], sv->values[2], radius_valid, policy, min_occ, solid.get());
     });
   si->setup();
 
@@ -497,6 +599,7 @@ bool PathPlanner3D::planToGoal(
   if (!status) {
     out_message = "OMPL found no collision-free path within " +
       std::to_string(solve_timeout) + " s";
+    setFocus(goal.pose.position.x, goal.pose.position.y, goal.pose.position.z);
     return false;
   }
 
@@ -550,8 +653,9 @@ bool PathPlanner3D::planToGoal(
     out_traj.max_vel = v_max_;
     collisions = 0;
     coll_cx = coll_cy = coll_cz = 0.0;
+    std::vector<Point3> coll_pts;
     for (size_t i = 0; i < out_traj.x.size(); ++i) {
-      if (!sphereFree(tree, out_traj.x[i], out_traj.y[i], out_traj.z[i], radius, policy)) {
+      if (!sphereFree(tree, out_traj.x[i], out_traj.y[i], out_traj.z[i], radius, policy, min_occupancy_, solid.get())) {
         if (collisions == 0) {
           RCLCPP_WARN(get_logger(), "collision at sample %zu: (%.2f, %.2f, %.2f)",
             i, out_traj.x[i], out_traj.y[i], out_traj.z[i]);
@@ -560,7 +664,20 @@ bool PathPlanner3D::planToGoal(
         coll_cx += out_traj.x[i];
         coll_cy += out_traj.y[i];
         coll_cz += out_traj.z[i];
+        coll_pts.push_back({out_traj.x[i], out_traj.y[i], out_traj.z[i]});
       }
+    }
+    // Keep the rejected candidate for RViz failure-path visualization.
+    if (fail != nullptr && collisions > 0) {
+      RejectedCandidate cand;
+      cand.x = out_traj.x;
+      cand.y = out_traj.y;
+      cand.z = out_traj.z;
+      cand.collisions = std::move(coll_pts);
+      fail->rejected.push_back(std::move(cand));
+      // Point the failure text at the blockage centroid.
+      const double cn = std::max<size_t>(collisions, 1);
+      setFocus(coll_cx / cn, coll_cy / cn, coll_cz / cn);
     }
     return collisions == 0;
   };
@@ -582,7 +699,7 @@ bool PathPlanner3D::planToGoal(
           collisions, out_traj.x.size(), attempt + 1, replan_max_attempts_,
           robot_radius_ * std::pow(replan_radius_scale_, attempt + 1));
         return planToGoal(
-          goal, tol_xy, tol_z, timeout, out_traj, out_message, attempt + 1);
+          goal, tol_xy, tol_z, timeout, out_traj, out_message, attempt + 1, fail);
       }
       const double cn = std::max<size_t>(collisions, 1);
       const double bcx = coll_cx / cn, bcy = coll_cy / cn, bcz = coll_cz / cn;
@@ -617,6 +734,123 @@ bool PathPlanner3D::planToGoal(
     " m, " + std::to_string(out_traj.x.size()) + " samples, validity checks " +
     std::to_string(validity_calls.load()) + ", collisions " + std::to_string(collisions);
   return true;
+}
+
+// Publish the failure of one PlanPath goal as RViz markers on
+// failed_marker_topic ("Failed Paths" display in fpv.rviz):
+//   - one red polyline per rejected candidate (the resampled samples that
+//     failed the post-plan collision re-check),
+//   - orange spheres on the individual colliding samples,
+//   - a yellow dot + red reason text at the focus point (collision centroid,
+//     requested goal or start -- whatever blocked the request).
+// Markers persist (lifetime 0) until the next goal clears them (DELETEALL in
+// execute()).
+void PathPlanner3D::publishFailureMarkers(
+  const std::string & reason, const FailureInfo & fail)
+{
+  using visualization_msgs::msg::Marker;
+  using visualization_msgs::msg::MarkerArray;
+
+  MarkerArray arr;
+  std_msgs::msg::Header header;
+  header.frame_id = "map";
+  header.stamp = this->now();
+
+  int next_id = static_cast<int>(failure_seq_.fetch_add(1000));
+
+  for (const auto & cand : fail.rejected) {
+    if (cand.x.size() >= 2) {
+      Marker line;
+      line.header = header;
+      line.ns = "failed_path";
+      line.id = next_id++;
+      line.type = Marker::LINE_LIST;
+      line.action = Marker::ADD;
+      line.pose.orientation.w = 1.0;
+      line.scale.x = 0.04;  // line width [m]
+      line.color.r = 1.0;
+      line.color.g = 0.25;
+      line.color.b = 0.25;
+      line.color.a = 0.9;
+      line.points.reserve(2 * (cand.x.size() - 1));
+      for (size_t i = 0; i + 1 < cand.x.size(); ++i) {
+        geometry_msgs::msg::Point a, b;
+        a.x = cand.x[i]; a.y = cand.y[i]; a.z = cand.z[i];
+        b.x = cand.x[i + 1]; b.y = cand.y[i + 1]; b.z = cand.z[i + 1];
+        line.points.push_back(a);
+        line.points.push_back(b);
+      }
+      arr.markers.push_back(line);
+    }
+    // Colliding samples as spheres (capped to bound the message size).
+    size_t spheres = 0;
+    for (const auto & p : cand.collisions) {
+      if (spheres++ >= 64) {
+        break;
+      }
+      Marker s;
+      s.header = header;
+      s.ns = "failed_collision";
+      s.id = next_id++;
+      s.type = Marker::SPHERE;
+      s.action = Marker::ADD;
+      s.pose.position.x = p.x;
+      s.pose.position.y = p.y;
+      s.pose.position.z = p.z;
+      s.pose.orientation.w = 1.0;
+      s.scale.x = s.scale.y = s.scale.z = 0.18;  // sphere diameter [m]
+      s.color.r = 1.0;
+      s.color.g = 0.5;
+      s.color.b = 0.1;
+      s.color.a = 0.9;
+      arr.markers.push_back(s);
+    }
+  }
+
+  if (fail.has_focus) {
+    Marker dot;
+    dot.header = header;
+    dot.ns = "failed_path";
+    dot.id = next_id++;
+    dot.type = Marker::SPHERE;
+    dot.action = Marker::ADD;
+    dot.pose.position.x = fail.focus_x;
+    dot.pose.position.y = fail.focus_y;
+    dot.pose.position.z = fail.focus_z;
+    dot.pose.orientation.w = 1.0;
+    dot.scale.x = dot.scale.y = dot.scale.z = 0.15;
+    dot.color.r = 1.0;
+    dot.color.g = 0.9;
+    dot.color.b = 0.2;
+    dot.color.a = 1.0;
+    arr.markers.push_back(dot);
+
+    Marker text;
+    text.header = header;
+    text.ns = "failed_path";
+    text.id = next_id++;
+    text.type = Marker::TEXT_VIEW_FACING;
+    text.action = Marker::ADD;
+    text.pose.position.x = fail.focus_x;
+    text.pose.position.y = fail.focus_y;
+    text.pose.position.z = fail.focus_z + 0.45;  // float above the point
+    text.pose.orientation.w = 1.0;
+    text.scale.z = 0.30;  // text height [m]
+    text.color.r = 1.0;
+    text.color.g = 0.3;
+    text.color.b = 0.3;
+    text.color.a = 1.0;
+    std::string t = reason;
+    if (t.size() > 96) {
+      t = t.substr(0, 93) + "...";
+    }
+    text.text = t;
+    arr.markers.push_back(text);
+  }
+
+  if (!arr.markers.empty()) {
+    failed_pub_->publish(arr);
+  }
 }
 
 // Trapezoidal velocity profile along the path arc length, resampled at fixed dt.

@@ -38,7 +38,7 @@
 # 3-D navigation (nav2_3d:=true): the true 3-D stack is the only navigation
 # mode (the Nav2 2-D stack was removed 2026-12-30). Starts path_planner_3d
 # (OMPL over RTAB-Map's live OctoMap), nav_goal_node (goal orchestration),
-# planner_status_node + goal_bridge_node (RViz). mavlink_cmd_node streams the
+# planner_path_history_node + goal_bridge_node (RViz). mavlink_cmd_node streams the
 # planned Trajectory3D as ArduPilot GUIDED LOCAL_NED position setpoints. Fly:
 #   ros2 topic pub --once /nav/goal geometry_msgs/msg/PoseStamped \
 #     "{header: {frame_id: map}, pose: {position: {x: 3.0, y: 1.0, z: 2.0}}}"
@@ -211,18 +211,37 @@ def generate_launch_description():
         condition=IfCondition(LaunchConfiguration('nav2_3d')),
     )
 
-    # Planner/nav status as RViz text markers: aggregates /nav/status +
-    # action-server liveness into a MarkerArray on /planner_status, rendered
-    # by the "Planner Status" display in fpv.rviz (RViz has no native text
-    # display). Makes goal failures visible at a glance.
-    planner_status = Node(
+    # Planner path history: subscribes to path_planner_3d's /traj3d/path
+    # mirror (one nav_msgs/Path per successful plan) and republishes the most
+    # recent max_paths of them as a MarkerArray on /traj3d/path_history, so
+    # the "Planner Path History" display in fpv.rviz shows every planned path
+    # (older ones fade), not just the latest. The former 3-D status
+    # TEXT_VIEW_FACING markers (planner_status_node) were removed -- the
+    # fpv_rviz_plugins "3D Nav Status" side panel (auto-added by fpv.rviz)
+    # shows the same status docked in RViz.
+    planner_path_history = Node(
         package='fpv_ardupilot',
-        executable='planner_status_node',
-        name='planner_status_node',
+        executable='planner_path_history_node',
+        name='planner_path_history_node',
         output='screen',
-        parameters=[os.path.join(pkg_project_bringup, 'config', 'planner_status_node.yaml'),
+        parameters=[os.path.join(pkg_project_bringup, 'config', 'planner_path_history_node.yaml'),
                     {'use_sim_time': use_sim_time}],
         condition=IfCondition(LaunchConfiguration('nav2_3d')),
+    )
+
+    # OctoMap noise filter: republishes RTAB-Map's OctoMap with small occupied
+    # clusters (< min_component_voxels, stereo-noise blobs) removed -- the
+    # same solid-cluster criterion path_planner_3d uses for collision checks
+    # -- so the map displayed in RViz matches what the planner avoids. Not
+    # gated by nav2_3d (useful for SLAM-only debugging too); the fpv.rviz
+    # Octomap displays subscribe to the filtered topic.
+    octomap_filter = Node(
+        package='fpv_3d_nav',
+        executable='octomap_filter_node',
+        name='octomap_filter_node',
+        output='screen',
+        parameters=[os.path.join(pkg_project_bringup, 'config', 'octomap_filter_node.yaml'),
+                    {'use_sim_time': use_sim_time}],
     )
 
     # RViz "2D Goal Pose" bridge: forwards the SetGoal tool's PoseStamped on
@@ -428,6 +447,7 @@ print("Gazebo auto_play: done" if done else "Gazebo auto_play: could not resume 
             rtabmap_slam_node,
             rtabmap_viz_node,
             rtabmap_gps,
+            octomap_filter,
             rviz,
         ]
     )
@@ -436,7 +456,7 @@ print("Gazebo auto_play: done" if done else "Gazebo auto_play: could not resume 
     # up first.
     delayed_nav_actions = TimerAction(
         period=60.0,
-        actions=[nav_goal, path_planner_3d, planner_status],
+        actions=[nav_goal, path_planner_3d, planner_path_history],
     )
 
     return LaunchDescription([
@@ -458,7 +478,7 @@ print("Gazebo auto_play: done" if done else "Gazebo auto_play: could not resume 
                                         'path_planner_3d (OMPL over the live OctoMap), nav_goal_node '
                                         '(/nav/goal -> arm -> takeoff -> GUIDED -> PlanPath action -> '
                                         'LOCAL_NED position streaming -> goal check -> hold/land), '
-                                        'planner_status_node + goal_bridge_node (RViz). The Nav2 2-D '
+                                        'planner_path_history_node + goal_bridge_node (RViz). The Nav2 2-D '
                                         'stack was removed (2026-12-30); this is the only navigation '
                                         'mode. Default false = SLAM + manual MAVLink flight only.'),
         *gz_env,

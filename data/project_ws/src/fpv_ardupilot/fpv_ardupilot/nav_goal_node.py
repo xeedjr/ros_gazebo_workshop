@@ -9,6 +9,11 @@ node runs the whole sequence against the FPV ArduPilot SITL drone:
     arm  ->  take off to the goal altitude  ->  switch to GUIDED
          ->  /traj3d/plan action (OMPL over the live OctoMap, goal in the
             map frame; z = ground_z + AGL per section 4.6)
+            planning-failure recovery: after plan_fail_turn_threshold
+            consecutive failures the copter turns plan_turn_deg degrees
+            IN PLACE (/mav/yaw -> MAV_CMD_CONDITION_YAW relative offset) so
+            the front camera observes -- and SLAM maps -- a new sector, then
+            re-plans (up to plan_turn_max turns per goal)
          ->  the planner publishes Trajectory3D on /traj3d/trajectory and
             the mavlink_cmd_node executor streams it (LOCAL_NED position)
          ->  while executing, every OctoMap update re-requests the plan
@@ -39,6 +44,9 @@ Published:
     /nav/status    std_msgs/String             human-readable progress text
     /mav/takeoff   std_msgs/Float32            climb target AGL (m)
     /mav/mode      std_msgs/String             GUIDED / LOITER
+    /mav/yaw       std_msgs/Float32            in-place yaw turn command
+                                               (degrees, + = clockwise;
+                                               consumed by mavlink_cmd_node)
 Called:
     /mav/arm       std_srvs/srv/SetBool        arm the copter
     /mav/land      std_srvs/srv/Trigger        land (only when auto_land)
@@ -47,7 +55,8 @@ Action clients:
 
 Parameters:
     goal_topic, status_topic, plan_action, arm_service,
-    land_service, takeoff_topic, mode_topic, rel_alt_topic   -- interface names
+    land_service, takeoff_topic, mode_topic, rel_alt_topic,
+    yaw_topic                -- interface names
     min_alt / max_alt        clamp for the commanded altitude (m AGL)
     cruise_alt               altitude used when the goal z is ~0
     alt_tolerance            how close to goal altitude counts as reached (m)
@@ -60,6 +69,15 @@ Parameters:
                              giving up (the planner also replans internally
                              with inflated clearance on collisions)
     plan_retry_delay         seconds between planning retries
+    plan_fail_turn_threshold consecutive planning failures that trigger the
+                             in-place recovery turn (0 disables the turn)
+    plan_turn_deg            in-place recovery turn angle [deg]; + =
+                             clockwise (ArduPilot NED yaw convention)
+    plan_turn_max            maximum recovery turns per goal (0 = unlimited;
+                             nav_timeout still ends the navigation)
+    plan_turn_settle         seconds to hold after the turn before re-planning
+                             (lets the front camera / SLAM map the new
+                             sector); 0 = re-plan immediately
     settle_timeout           3-D mode: extra seconds after trajectory end to
                              reach the goal before declaring failure
     takeoff_timeout / nav_timeout              watchdogs (s)
@@ -116,6 +134,7 @@ class NavGoalNode(Node):
         self.declare_parameter('takeoff_topic', '/mav/takeoff')
         self.declare_parameter('mode_topic', '/mav/mode')
         self.declare_parameter('rel_alt_topic', '/mav/rel_alt')
+        self.declare_parameter('yaw_topic', '/mav/yaw')
         self.declare_parameter('goal_frame', 'map')
         self.declare_parameter('traj_duration_topic', '/traj3d/duration')
 
@@ -129,6 +148,19 @@ class NavGoalNode(Node):
         self.declare_parameter('plan_timeout', 0.0)
         self.declare_parameter('plan_retries', 2)
         self.declare_parameter('plan_retry_delay', 2.0)
+        # --- planning-failure recovery turn --------------------------------
+        # After this many CONSECUTIVE PlanPath failures the copter turns
+        # plan_turn_deg degrees IN PLACE (so the front-facing stereo camera
+        # observes -- and RTAB-Map maps -- a new sector) and re-plans. This
+        # is the "planner failed N times -> rotate -> try again" behaviour.
+        self.declare_parameter('plan_fail_turn_threshold', 3)
+        self.declare_parameter('plan_turn_deg', 90.0)
+        # Maximum recovery turns per goal; 0 = unlimited (nav_timeout still
+        # ends the navigation).
+        self.declare_parameter('plan_turn_max', 0)
+        # Seconds to hold position after the turn before re-planning, so the
+        # camera/SLAM can map the new heading first. 0 = re-plan immediately.
+        self.declare_parameter('plan_turn_settle', 1.0)
         self.declare_parameter('settle_timeout', 10.0)
         self.declare_parameter('takeoff_timeout', 40.0)
         self.declare_parameter('nav_timeout', 240.0)
@@ -153,6 +185,7 @@ class NavGoalNode(Node):
         self._status_pub = self.create_publisher(String, p('status_topic'), 10)
         self._takeoff_pub = self.create_publisher(Float32, p('takeoff_topic'), 10)
         self._mode_pub = self.create_publisher(String, p('mode_topic'), 10)
+        self._yaw_pub = self.create_publisher(Float32, p('yaw_topic'), 10)
 
         self._arm_cli = self.create_client(SetBool, p('arm_service'))
         self._land_cli = self.create_client(Trigger, p('land_service'))
@@ -339,6 +372,20 @@ class NavGoalNode(Node):
 
     def _set_mode(self, mode):
         self._mode_pub.publish(String(data=mode))
+
+    def _turn_in_place(self, deg):
+        """Command an in-place yaw turn of ``deg`` degrees (+ = clockwise).
+
+        Published on ``yaw_topic`` as a std_msgs/Float32; mavlink_cmd_node
+        turns it into a MAV_CMD_CONDITION_YAW relative-offset command, which
+        ArduPilot executes from the CURRENT heading while GUIDED position
+        hold keeps the copter in place. The front-facing stereo camera then
+        observes (and RTAB-Map maps) the new sector before the next plan.
+        """
+        self._yaw_pub.publish(Float32(data=float(deg)))
+        self.get_logger().info(
+            '[nav] in-place turn commanded: %+.0f deg (published on %s)'
+            % (deg, self.get_parameter('yaw_topic').value))
 
     def _ensure_altitude(self, alt):
         """Climb to ``alt`` metres AGL if needed.
@@ -532,17 +579,42 @@ class NavGoalNode(Node):
             plan_goal.goal_tolerance_z = p('alt_tolerance')
             plan_goal.plan_timeout = p('plan_timeout')
 
-            # Planning with bounded retries: the planner itself replans with
-            # inflated clearance when its post-check finds collisions
-            # (path_planner_3d replan_max_attempts); this loop re-requests the
-            # plan (fresh OctoMap snapshot each time) so a transient failure
-            # does not immediately abort the goal.
+            # Planning with bounded retries AND an in-place turn recovery
+            # ("planner failed N times -> rotate -> try again"):
+            # - the planner itself replans with inflated clearance when its
+            #   post-check finds collisions (path_planner_3d
+            #   replan_max_attempts);
+            # - this loop re-requests the plan (fresh OctoMap snapshot each
+            #   time) so a transient failure does not immediately abort;
+            # - after plan_fail_turn_threshold CONSECUTIVE failures the
+            #   copter turns plan_turn_deg degrees IN PLACE (/mav/yaw ->
+            #   MAV_CMD_CONDITION_YAW) so the front camera observes -- and
+            #   SLAM maps -- a new sector, then re-plans with a fresh retry
+            #   budget (up to plan_turn_max turns; nav_timeout is the hard
+            #   cap on the whole sequence).
             max_retries = int(p('plan_retries'))
             retry_delay = float(p('plan_retry_delay'))
+            turn_threshold = int(p('plan_fail_turn_threshold'))
+            turn_deg = float(p('plan_turn_deg'))
+            turn_max = int(p('plan_turn_max'))
+            turn_settle = float(p('plan_turn_settle'))
+            plan_deadline = nav_start + float(p('nav_timeout'))
             with self._eta_lock:
                 self._traj_eta = None   # fresh goal: ignore stale duration
             result = None
-            for attempt in range(max_retries + 1):
+            consecutive_failures = 0
+            turns_done = 0
+            attempts_since_turn = 0
+            total_attempts = 0
+            while True:
+                if time.monotonic() > plan_deadline:
+                    self._status('3-D planning gave up -- nav_timeout reached '
+                                 '(%d planning attempt(s), %d recovery turn(s))'
+                                 % (total_attempts, turns_done))
+                    self._set_mode('LOITER')
+                    return False
+                attempts_since_turn += 1
+                total_attempts += 1
                 send_fut = self._plan_cli.send_goal_async(plan_goal)
                 goal_handle = self._wait_future(send_fut, 15.0, 'plan acceptance')
                 if not goal_handle.accepted:
@@ -574,10 +646,52 @@ class NavGoalNode(Node):
                     break
                 msg = (result.result.message
                        if result.result is not None else 'no result')
-                if attempt < max_retries:
+                consecutive_failures += 1
+
+                # --- recovery: turn in place after N consecutive failures --
+                # Turn recovery is active while the threshold has not been
+                # reached AND we have not exhausted plan_turn_max turns.
+                turn_available = (turn_threshold > 0
+                                  and abs(turn_deg) > 1e-6
+                                  and (turn_max <= 0 or turns_done < turn_max))
+                if turn_available and consecutive_failures >= turn_threshold:
+                    turns_done += 1
+                    consecutive_failures = 0
+                    attempts_since_turn = 0
+                    self._status(
+                        '3-D planning FAILED %d time(s) in a row: %s -- '
+                        'turning %.0f deg in place (recovery turn %d%s), '
+                        'then re-planning'
+                        % (turn_threshold, msg, turn_deg, turns_done,
+                           '' if turn_max <= 0 else '/%d' % turn_max))
+                    self._turn_in_place(turn_deg)
+                    if turn_settle > 0.0:
+                        time.sleep(turn_settle)
+                    if self._take_replacement() is not None:
+                        self._set_mode('LOITER')
+                        return True
+                    continue
+
+                if turn_available:
+                    # Recovery enabled but the threshold is not reached yet:
+                    # keep retrying (paced by retry_delay) so the threshold
+                    # can be reached; do NOT give up on the plain budget.
+                    self._status(
+                        '3-D planning FAILED (status=%d): %s -- retrying '
+                        '(%d/%d toward in-place turn) in %.1f s'
+                        % (result.status, msg, consecutive_failures,
+                           turn_threshold, retry_delay))
+                    time.sleep(retry_delay)
+                    if self._take_replacement() is not None:
+                        self._set_mode('LOITER')
+                        return True
+                    continue
+
+                # --- no turn available: plain bounded retries, then give up -
+                if attempts_since_turn <= max_retries:
                     self._status('3-D planning FAILED (status=%d): %s -- '
                                  'retrying (%d/%d) in %.1f s'
-                                 % (result.status, msg, attempt + 1,
+                                 % (result.status, msg, attempts_since_turn,
                                     max_retries, retry_delay))
                     time.sleep(retry_delay)
                     if self._take_replacement() is not None:
