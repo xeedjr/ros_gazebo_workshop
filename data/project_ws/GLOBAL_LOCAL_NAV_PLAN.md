@@ -1,6 +1,6 @@
 # Global–Local 3D Navigation Plan — Visibility-Bounded Local Planner over the Stereo Camera Region
 
-Status: IN PROGRESS (Phase 1 `local_planner_3d` implemented + core mechanism verified live 2027-01-02; final clean verification flight + Phase 2 next)
+Status: IN PROGRESS (Phase 1 verified clean 2027-01-02 incl. on-stack visibility post-check; Phase 2 next)
 Date: 2027-01-02
 Scope: the iris_fpv ArduPilot SITL stack in this workspace (ROS 2 Jazzy + Gazebo, container `ros2_gazebo`), `nav2_3d:=true` navigation mode only.
 Companion docs: `NAVIGATION.md`, `TRUE_3D_NAVIGATION_PLAN.md`, `SLAM_MODE_CONTROL.md`, `AGENTS.md` (this directory)
@@ -562,3 +562,21 @@ Flight-test matrix (each logged with `/nav/status` trace):
   which was blocked pending approval; the running stack had also begun degrading (stereo
   odometry quality ~200, std dev ~0.19 m — the known SLAM/GPS-injection divergence of
   §1 out-of-scope). Next: restart, one clean verification flight, then Phase 2.
+- **2027-01-02** — **Phase 1 verification gate CLOSED (clean flight + on-stack
+  post-check).** Fresh stack (`./start_sim.sh` with `rtabmap_gps:=true nav2_3d:=true`,
+  stereo odometry healthy at start: quality 901, std dev 0.0003 m). Clean verification
+  flight, goal map (0, 8.0, AGL 2.0) from spawn: arm -> takeoff 2.0 m -> InformedRRT*
+  global plan (4.02 s, 326 samples, 8.00 m, 0 collisions) -> executor accepted
+  (mode=waypoint) -> 90 deg turn + 1.0 s observation pause -> leg 1/1 -> **ARRIVED at
+  goal** -> LOITER. Goal-capping + extension re-confirmed: local goal pinned at the
+  3.5 m horizon and extended (y 3.49 -> 4.71 -> 5.24 -> 6.21 -> 6.74 -> 7.84) as the
+  drone advanced, then shrank (2.72 -> 1.68 -> 0.80 -> 0.11 m) on approach; solves
+  0-4 ms. **The deferred visibility post-check ran on-stack for all 152 local plans:
+  `0 outside frustum, max_d=0.00` on every one** — cleaner than the earlier run (no
+  near-field shell / yaw-transient leaks observed this flight; the post-check WARN
+  path stays armed for future runs). The old `replan_on_map_update` loop was still
+  active during the flight (4 full replans) as expected in Phase 1; the executor
+  still flew the GLOBAL trajectory (local paths observe-only). Drone landed via
+  `/mav/land` after arrival to avoid the known §1 LOITER-divergence crash window.
+  Phase 1 is complete; **Phase 2 (executor + orchestrator integration, §4.4/§4.5)
+  is next.** Session state snapshot: `tmp/fpv_sim/RESUME_STATE.md` (untracked).
