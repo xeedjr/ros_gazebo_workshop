@@ -58,6 +58,34 @@ mavlink_cmd_node:
     # Master switch for the executor.
     traj3d_enabled: true
 
+    # Execution mode:
+    #   'stream'   -- wall-clock interpolation: the planned Trajectory3D is
+    #                 streamed as SET_POSITION_TARGET_LOCAL_NED setpoints at
+    #                 traj3d_setpoint_rate (original behaviour).
+    #   'waypoint' -- one-by-one: the path is decimated into corner waypoints
+    #                 + the goal; per leg the executor turns in place to face
+    #                 it, sends ONE position target, and only sends the next
+    #                 one after the copter is within traj3d_wp_accept metres
+    #                 of the current waypoint (arrival polled from TF). The
+    #                 planner's velocity profile is discarded; ArduPilot's
+    #                 position controller flies each leg. Yaw-first regardless
+    #                 of traj3d_forward_only.
+    traj3d_mode: "waypoint"
+
+    # Waypoint-mode tuning:
+    # Arrival radius around a waypoint [m] (3-D distance). Keep below the
+    # OctoMap inflation clearance so corners are not cut into obstacles.
+    traj3d_wp_accept: 0.3
+    # Heading change [deg] since the last kept waypoint that turns a sample
+    # into a corner waypoint.
+    traj3d_corner_deg: 25.0
+    # Abort (cancel) if a single leg takes longer than this [s].
+    traj3d_leg_timeout: 60.0
+    # Assumed leg cruise speed [m/s], used ONLY for the /traj3d/duration
+    # estimate in waypoint mode (nav_goal_node arrival deadline). Must match
+    # the SITL WP_SPD parameter set in ardupilot.launch.py.
+    traj3d_wp_speed: 0.67
+
     # Trajectory3D input from path_planner_3d.
     traj3d_topic: "/traj3d/trajectory"
 

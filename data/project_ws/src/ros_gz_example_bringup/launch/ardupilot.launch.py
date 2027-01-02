@@ -137,7 +137,13 @@ def generate_launch_description():
     sitl = ExecuteProcess(
         cmd=['python3', '/root/ardupilot/Tools/autotest/sim_vehicle.py',
              '-v', 'ArduCopter', '-f', 'gazebo-iris',
-             '--model', 'JSON', '--no-mavproxy'],
+             '--model', 'JSON', '--no-mavproxy',
+             # Horizontal waypoint cruise speed [m/s]. Default is 10 m/s,
+             # far too fast for indoor planned-path flight; 0.67 m/s keeps
+             # the copter slow enough for the stereo/SLAM pipeline to keep
+             # up. Keep in sync with traj3d_wp_speed in
+             # mavlink_cmd_node.yaml (duration-estimate only).
+             '-P', 'WP_SPD=0.67'],
         cwd='/root/ardupilot',
         output='screen',
     )

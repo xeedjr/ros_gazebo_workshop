@@ -50,6 +50,19 @@ so turn-in-place pauses do not skip ahead along the path. The executor also
 publishes the expected wall-clock duration on ``/traj3d/duration`` so
 nav_goal_node's arrival deadline accounts for the added turn time.
 
+Waypoint (one-by-one) execution -- ``traj3d_mode: waypoint``
+------------------------------------------------------------
+Instead of streaming interpolated setpoints, the trajectory is decimated
+into corner waypoints + the final goal and flown leg by leg: the executor
+turns in place to face the leg, sends ONE position target for the current
+waypoint, and only advances once the copter is within ``traj3d_wp_accept``
+metres of it (arrival polled from the map->base_link TF). Each leg is
+therefore a turn -> fly -> arrive cycle; the planner's velocity profile is
+discarded and ArduPilot's position controller flies the legs. The per-cycle
+setpoint delta clamp is disabled in this mode (the target is a single
+distant point; ArduPilot limits its own approach speed). Waypoint mode is
+yaw-first regardless of ``traj3d_forward_only``.
+
 The mixin is inert unless something publishes the trajectory topic, so it is
 safe to leave enabled (``traj3d_enabled`` default true) even when no 3-D
 planner is running.
@@ -146,6 +159,12 @@ class Traj3DExecutorMixin:
         self._traj_turn_entry_err = None   # |yaw err| when the turn began
         self._traj_last_yaw = None         # last commanded yaw (rad, NED)
 
+        # Waypoint (one-by-one) execution state.
+        self._traj_wps = None              # list of NED waypoints (goal last)
+        self._traj_wp_idx = 0              # index of the active waypoint
+        self._traj_wp_sent = False         # target for current wp already sent
+        self._traj_leg_since = None        # when the current leg began
+
         self.declare_parameter('traj3d_enabled', True)
         self.declare_parameter('traj3d_topic', '/traj3d/trajectory')
         self.declare_parameter('traj3d_setpoint_rate', 15.0)
@@ -179,6 +198,23 @@ class Traj3DExecutorMixin:
         self.declare_parameter('traj3d_yaw_rate_dps', 60.0)
         # Abort (cancel) if a single in-place turn takes longer than this [s].
         self.declare_parameter('traj3d_yaw_timeout', 10.0)
+        # --- waypoint (one-by-one) execution -------------------------------
+        # traj3d_mode: 'stream' = wall-clock interpolation streaming (default);
+        # 'waypoint' = decimate the trajectory into corner waypoints + the goal
+        # and fly leg by leg: ONE position target per leg, sent only after the
+        # previous waypoint was reached (arrival within traj3d_wp_accept [m],
+        # polled from the map->base_link TF). Waypoint mode is yaw-first.
+        self.declare_parameter('traj3d_mode', 'stream')
+        # Arrival radius around a waypoint [m] (3-D distance).
+        self.declare_parameter('traj3d_wp_accept', 0.3)
+        # A sample becomes a corner waypoint when the heading turned at least
+        # this much [deg] since the last kept waypoint.
+        self.declare_parameter('traj3d_corner_deg', 25.0)
+        # Abort (cancel) if a single leg takes longer than this [s].
+        self.declare_parameter('traj3d_leg_timeout', 60.0)
+        # Assumed leg cruise speed [m/s], used ONLY for the /traj3d/duration
+        # estimate in waypoint mode.
+        self.declare_parameter('traj3d_wp_speed', 1.0)
         self.declare_parameter('traj3d_duration_topic', '/traj3d/duration')
         # Calibrated frame offset for the ardupilot.sdf world: the vendored
         # ArduPilotPlugin latches the physics<->SLAM offset (observed
@@ -227,6 +263,22 @@ class Traj3DExecutorMixin:
             float(self.get_parameter('traj3d_yaw_rate_dps').value))
         self._traj_yaw_timeout = float(
             self.get_parameter('traj3d_yaw_timeout').value)
+        # waypoint (one-by-one) mode
+        self._traj_mode = str(
+            self.get_parameter('traj3d_mode').value).strip().lower()
+        if self._traj_mode not in ('stream', 'waypoint'):
+            self.get_logger().warn(
+                'traj3d: unknown traj3d_mode "%s" -- falling back to stream'
+                % self._traj_mode)
+            self._traj_mode = 'stream'
+        self._traj_wp_accept = float(
+            self.get_parameter('traj3d_wp_accept').value)
+        self._traj_corner_rad = math.radians(
+            float(self.get_parameter('traj3d_corner_deg').value))
+        self._traj_leg_timeout = float(
+            self.get_parameter('traj3d_leg_timeout').value)
+        self._traj_wp_speed = float(
+            self.get_parameter('traj3d_wp_speed').value)
         self._traj_duration_topic = str(
             self.get_parameter('traj3d_duration_topic').value)
         _org = self.get_parameter('traj3d_origin_ned').value
@@ -262,9 +314,10 @@ class Traj3DExecutorMixin:
 
         self.get_logger().info(
             '3-D trajectory executor: %s -> SET_POSITION_TARGET_LOCAL_NED '
-            '(LOCAL_NED position) @ %.0f Hz, feedforward=%s, forward_only=%s'
+            '(LOCAL_NED position) @ %.0f Hz, feedforward=%s, forward_only=%s, '
+            'mode=%s'
             % (self._traj3d_topic, self._traj3d_rate, self._traj3d_use_ff,
-               self._traj_forward_only))
+               self._traj_forward_only, self._traj_mode))
 
     # -- callbacks -------------------------------------------------------
 
@@ -362,6 +415,15 @@ class Traj3DExecutorMixin:
             self._traj['yaw'] = self._traj3d_compute_headings(
                 ned, self._traj_lookahead)
 
+        # Waypoint mode: decimate the dense path into corner waypoints + the
+        # final goal; execution flies them one by one (turn -> send target ->
+        # wait for arrival -> next).
+        if self._traj_mode == 'waypoint':
+            self._traj_wps = self._traj3d_decimate(ned)
+            self._traj_wp_idx = 0
+            self._traj_wp_sent = False
+            self._traj_leg_since = None
+
         self._traj_t0 = t0
         self._traj_cursor_t = 0.0
         self._traj_phase = 'turn'
@@ -392,12 +454,16 @@ class Traj3DExecutorMixin:
             self._traj3d_cancel('copter disarmed')
             return
         if state == 'following':
-            if self._traj_forward_only:
+            if self._traj_mode == 'waypoint':
+                self._traj3d_follow_waypoint()
+            elif self._traj_forward_only:
                 self._traj3d_follow_forward()
             else:
                 self._traj3d_follow()
         elif state == 'holding':
-            yaw = self._traj_last_yaw if self._traj_forward_only else None
+            yaw = (self._traj_last_yaw
+                   if (self._traj_forward_only
+                       or self._traj_mode == 'waypoint') else None)
             self._traj3d_send(self._traj_hold_pos, None, yaw)
 
     # -- follow / hold ---------------------------------------------------
@@ -556,6 +622,150 @@ class Traj3DExecutorMixin:
                     'wall %.1f s, planner=%s) -- holding final position'
                     % (traj['t_end'], wall, traj['planner']))
 
+    def _traj3d_follow_waypoint(self):
+        """Waypoint (one-by-one) execution: turn to face the leg, send ONE
+        position target, wait for arrival, then the next waypoint.
+
+        No interpolation and no trajectory clock: ArduPilot's position
+        controller flies each leg; the executor advances only when the copter
+        is within ``traj3d_wp_accept`` of the active waypoint (polled from the
+        map->base_link TF). Yaw-first: the nose faces the leg direction
+        before the target is sent, with the post-turn observation pause."""
+        traj = self._traj
+        if self._traj3d_check_reset():
+            return
+        if traj is None or self._traj_state != 'following':
+            return  # cancelled / not following (timer normally guards this)
+        wps = self._traj_wps
+        if not wps:
+            self._traj_state = 'holding'
+            self._traj_hold_pos = self._traj3d_clamp(traj['ned'][-1])
+            return
+
+        now = self.get_clock().now()
+        idx = self._traj_wp_idx
+        wp = wps[idx]
+
+        # Current position (NED) from the TF baseline refreshed by the reset
+        # check; without TF we cannot hold or check arrival -- skip the cycle.
+        cur_map = self._traj3d_last_tf
+        if cur_map is None:
+            return
+        cur_ned = self._traj3d_xform.to_ned(cur_map)
+
+        actual_yaw = self._yaw if self._yaw is not None else 0.0
+        # Leg direction: previous waypoint (or current position) -> wp.
+        prev = wps[idx - 1] if idx > 0 else cur_ned
+        dx = wp[0] - prev[0]
+        dy = wp[1] - prev[1]
+        if dx * dx + dy * dy > 1e-9:
+            desired_yaw = math.atan2(dy, dx)
+        else:
+            desired_yaw = (self._traj_last_yaw
+                           if self._traj_last_yaw is not None
+                           else actual_yaw)
+        err = _wrap_pi(desired_yaw - actual_yaw)
+        hold_pos = self._traj3d_clamp(cur_ned)
+
+        if self._traj_phase == 'settle':
+            # --- POST-TURN OBSERVATION PAUSE: hold position + heading so
+            # the front camera can map the new direction before committing.
+            self._traj3d_send(hold_pos, None, desired_yaw)
+            self._traj_last_yaw = desired_yaw
+            if abs(err) > self._traj_turn_thresh:
+                self._traj_phase = 'turn'
+                self._traj_turn_since = now
+                self._traj_turn_entry_err = abs(err)
+            else:
+                held = ((now - self._traj_settle_since).nanoseconds * 1e-9
+                        if self._traj_settle_since is not None else 0.0)
+                if held >= self._traj_turn_pause:
+                    self._traj_phase = 'move'
+                    self._traj3d_wp_send(now, desired_yaw)
+            return
+
+        if self._traj_phase != 'move' or abs(err) > self._traj_turn_thresh:
+            # --- TURN IN PLACE toward the leg direction ---
+            if self._traj_phase != 'turn':
+                self._traj_phase = 'turn'
+                self._traj_turn_since = now
+                self._traj_turn_entry_err = abs(err)
+            elif self._traj_turn_entry_err is None:
+                self._traj_turn_entry_err = abs(err)
+            self._traj3d_send(hold_pos, None, desired_yaw)
+            self._traj_last_yaw = desired_yaw
+            if self._traj_turn_since is not None:
+                elapsed = (now - self._traj_turn_since).nanoseconds * 1e-9
+                if elapsed > self._traj_yaw_timeout:
+                    self._traj3d_cancel(
+                        'yaw align timeout (%.1f s, err=%.0f deg)'
+                        % (elapsed, math.degrees(err)))
+                    return
+            if abs(err) <= self._traj_turn_align:
+                turned = (self._traj_turn_entry_err is not None
+                          and self._traj_turn_entry_err
+                          > self._traj_turn_align)
+                if turned and self._traj_turn_pause > 0.0:
+                    self._traj_phase = 'settle'
+                    self._traj_settle_since = now
+                    self._traj_turn_since = None
+                    self.get_logger().info(
+                        'traj3d: aligned (err=%.0f deg, turned %.0f deg) -- '
+                        'holding %.1f s for camera observation'
+                        % (math.degrees(err),
+                           math.degrees(self._traj_turn_entry_err),
+                           self._traj_turn_pause))
+                else:
+                    self._traj_phase = 'move'
+                    self._traj_turn_since = None
+                    self._traj_turn_entry_err = None
+                    self._traj3d_wp_send(now, desired_yaw)
+            return
+
+        # --- MOVE: the single leg target is out; poll for arrival ---
+        d = math.dist(cur_ned, wp)
+        if d <= self._traj_wp_accept:
+            self._traj_wp_idx = idx + 1
+            self._traj_wp_sent = False
+            self._traj_leg_since = None
+            if self._traj_wp_idx >= len(wps):
+                self._traj_state = 'holding'
+                self._traj_hold_pos = self._traj3d_clamp(wp)
+                wall = ((now - self._traj_t0).nanoseconds * 1e-9
+                        if self._traj_t0 is not None else 0.0)
+                self.get_logger().info(
+                    'traj3d: waypoint execution complete (%d legs, wall '
+                    '%.1f s, planner=%s) -- holding final position'
+                    % (len(wps), wall, traj['planner']))
+            else:
+                self._traj_phase = 'turn'
+                self._traj_turn_since = now
+                self._traj_turn_entry_err = None
+                self.get_logger().info(
+                    'traj3d: waypoint %d/%d reached (%.2f m) -- turning to '
+                    'next leg' % (idx + 1, len(wps), d))
+            return
+        # Leg timeout safety net (wind, obstruction, bad target).
+        if self._traj_leg_since is not None:
+            elapsed = (now - self._traj_leg_since).nanoseconds * 1e-9
+            if elapsed > self._traj_leg_timeout:
+                self._traj3d_cancel(
+                    'leg %d/%d timeout (%.1f s, %.2f m from target)'
+                    % (idx + 1, len(wps), elapsed, d))
+
+    def _traj3d_wp_send(self, now, yaw):
+        """Send the ONE position target for the active waypoint (leg start)."""
+        wp = self._traj_wps[self._traj_wp_idx]
+        self._traj3d_send(self._traj3d_clamp(wp), None, yaw)
+        self._traj_last_yaw = yaw
+        if not self._traj_wp_sent:
+            self._traj_wp_sent = True
+            self._traj_leg_since = now
+        self.get_logger().info(
+            'traj3d: leg %d/%d target sent (NED %.2f %.2f %.2f, yaw %.0f '
+            'deg)' % (self._traj_wp_idx + 1, len(self._traj_wps),
+                      wp[0], wp[1], wp[2], math.degrees(yaw)))
+
     def _traj3d_cancel(self, reason):
         """Abort the active trajectory and return to idle."""
         if self._traj_state != 'idle':
@@ -572,6 +782,10 @@ class Traj3DExecutorMixin:
         self._traj_settle_since = None
         self._traj_turn_entry_err = None
         self._traj_last_yaw = None
+        self._traj_wps = None
+        self._traj_wp_idx = 0
+        self._traj_wp_sent = False
+        self._traj_leg_since = None
 
     # -- helpers ---------------------------------------------------------
 
@@ -601,6 +815,35 @@ class Traj3DExecutorMixin:
                  v0[1] + (v1[1] - v0[1]) * frac,
                  v0[2] + (v1[2] - v0[2]) * frac)
         return pos, v
+
+    def _traj3d_decimate(self, ned):
+        """Reduce a dense NED path to corner waypoints + the final goal.
+
+        A sample is kept when the horizontal heading changed by at least
+        ``traj3d_corner_deg`` since the last kept waypoint (or the sample is
+        the path end). The start is NOT a waypoint (the copter is already
+        there); the goal always is. Returns a list of NED positions."""
+        if not ned:
+            return []
+        wps = []
+        last = ned[0]
+        ref_heading = None
+        for i in range(1, len(ned)):
+            p = ned[i]
+            dx = p[0] - last[0]
+            dy = p[1] - last[1]
+            if dx * dx + dy * dy > 1e-9:
+                h = math.atan2(dy, dx)
+                if ref_heading is None:
+                    ref_heading = h
+                elif abs(_wrap_pi(h - ref_heading)) >= self._traj_corner_rad:
+                    wps.append(last)
+                    last = p
+                    ref_heading = h
+                    continue
+            last = p
+        wps.append(ned[-1])
+        return wps
 
     @staticmethod
     def _traj3d_compute_headings(ned, lookahead):
@@ -649,6 +892,44 @@ class Traj3DExecutorMixin:
         if traj is None:
             return
         t_end = traj['t_end']
+        if self._traj_mode == 'waypoint':
+            # Waypoint mode: legs flown at traj3d_wp_speed, one turn + settle
+            # pause per leg (the trajectory's own time profile is discarded).
+            wps = self._traj_wps or []
+            dist = 0.0
+            prev = traj['ned'][0]
+            for wp in wps:
+                dist += math.dist(prev, wp)
+                prev = wp
+            speed = max(self._traj_wp_speed, 0.1)
+            expected = dist / speed
+            yaw_rate = max(self._traj_yaw_rate, 1e-3)
+            if wps:
+                # Per-leg headings: leg 0 from the trajectory start, leg i
+                # from waypoint i-1 to i. Turn time = heading change / rate.
+                legs = [traj['ned'][0]] + list(wps)
+                heads = []
+                for i in range(1, len(legs)):
+                    dx = legs[i][0] - legs[i - 1][0]
+                    dy = legs[i][1] - legs[i - 1][1]
+                    heads.append(math.atan2(dy, dx)
+                                 if dx * dx + dy * dy > 1e-9 else None)
+                heads = [h for h in heads if h is not None]
+                if heads:
+                    expected += abs(_wrap_pi(heads[0]
+                                             - (self._yaw or 0.0))) / yaw_rate
+                    for i in range(1, len(heads)):
+                        expected += abs(_wrap_pi(heads[i]
+                                                 - heads[i - 1])) / yaw_rate
+                if self._traj_turn_pause > 0.0:
+                    expected += len(wps) * self._traj_turn_pause
+            expected += 2.0  # settle / margin
+            try:
+                self._traj_duration_pub.publish(Float32(data=float(expected)))
+            except Exception as e:            # noqa: BLE001
+                self.get_logger().warn(
+                    'traj3d: duration publish failed: %s' % e)
+            return
         expected = t_end
         if self._traj_forward_only and traj.get('yaw'):
             yaws = traj['yaw']
@@ -704,8 +985,12 @@ class Traj3DExecutorMixin:
         mode). X/Y/Z stay CLEAR in every mask (do-not-regress rule).
         """
         # Per-axis velocity clamp on the setpoint delta: a safety net against
-        # jumps from replans / resets / clamping (plan section 4.5).
-        if self._traj3d_last_setpoint is not None and self._traj3d_max_vel > 0:
+        # jumps from replans / resets / clamping (plan section 4.5). Disabled
+        # in waypoint mode: the leg target is a single distant point and
+        # ArduPilot's position controller limits its own approach speed.
+        if (self._traj3d_last_setpoint is not None
+                and self._traj3d_max_vel > 0
+                and self._traj_mode != 'waypoint'):
             dt = 1.0 / max(self._traj3d_rate, 1.0)
             lim = self._traj3d_max_vel * dt
             x, y, z = pos
