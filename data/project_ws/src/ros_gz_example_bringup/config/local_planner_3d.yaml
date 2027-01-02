@@ -1,0 +1,123 @@
+# ============================================================================
+# local_planner_3d -- visibility-bounded LOCAL planner (package: fpv_3d_nav)
+# ============================================================================
+# GLOBAL_LOCAL_NAV_PLAN.md Phase 1. Sits between the GLOBAL planner
+# (path_planner_3d, full-map OMPL on /traj3d/plan) and the executor: it plans a
+# SHORT trajectory that lives ONLY inside the region the stereo camera can see
+# (camera frustum ∩ a sphere of radius `local_range` about the drone), so the
+# drone never commits to space it has not sensed. Re-plans on every OctoMap
+# update (throttled) and on a periodic timer (~2 Hz).
+#
+#   inputs : /traj3d/path (global nav_msgs/Path), /octomap_binary (ColorOcTree),
+#            TF map->base_link + map->camera_left_optical_link, camera_info
+#   outputs: /traj3d/local_trajectory (Trajectory3D), /traj3d/local_status
+#            (std_msgs/String: ok / no_global_path / no_progress /
+#             failed:<reason> / global_path_blocked), /traj3d/local_path (Path
+#            RViz mirror)
+#
+# COLLISION MODEL: identical sphere model to path_planner_3d via the shared
+# fpv_3d_nav/src/collision_check.hpp. robot_radius / min_component_voxels /
+# min_occupancy MUST stay identical to path_planner_3d.yaml (single-source
+# rule, plan §8) -- the local and global layers must agree on what blocks.
+#
+# Parameters are read ONCE at node startup. After editing, restart the
+# simulation (build2.sh rebuilds and relaunches on container start).
+#
+# Started by ardupilot.launch.py when nav2_3d:=true at t=60 s (with the nav
+# group, after the map frame + OctoMap + a global path can exist).
+
+local_planner_3d:
+  ros__parameters:
+    # --- collision / obstacle model (KEEP IDENTICAL to path_planner_3d.yaml) ---
+
+    # Sphere radius [m] for ALL collision checks (same as path_planner_3d).
+    robot_radius: 0.45
+
+    # Solid-cluster noise filter: an occupied cell only blocks when its
+    # 26-connected component has >= this many voxels (same as
+    # path_planner_3d; noise <= 15, real obstacles >= 180 at 5 cm).
+    min_component_voxels: 64
+
+    # Occupancy probability threshold a MAPPED cell must reach to block
+    # (secondary knob; the solid-cluster filter is what rejects noise).
+    min_occupancy: 0.8
+
+    # How to treat UNMAPPED space INSIDE the visibility region (plan §4.1):
+    #   free    -- pass (default; consistent with the global planner's policy)
+    #   blocked -- reject (conservative; for clutter testing, plan R2)
+    local_unknown_policy: "free"
+
+    # --- local planning behaviour (plan §4.7) ---------------------------------
+
+    # Visibility sphere radius [m] centred on the drone. Must sit inside the
+    # reliable stereo depth band (plan §2.3: z ≈ 15.3/disparity px; 4 m ≈ 3.8 px
+    # disparity, ~0.5-6 m practical). The local path never extends beyond this.
+    local_range: 4.0
+
+    # Border band [m] inside local_range reserved for the local-goal approach
+    # point: the local goal is capped at (local_range - local_border_m) so it
+    # sits inside the well-sensed region and the next cycle extends it after the
+    # drone moves. Also the local-goal hysteresis radius (plan R5).
+    local_border_m: 0.5
+
+    # Per-solve OMPL budget [s]. Short local solves (RRTConnect) -- the cheap
+    # reactive layer that replaces the global planner's multi-second solve.
+    local_plan_timeout: 0.5
+
+    # Minimum seconds between local solves (OctoMap-update throttle; the timer
+    # also fires at this rate, so the effective re-plan rate is ~1/this Hz).
+    local_replan_min_interval: 0.4
+
+    # Local trajectory speed limit [m/s] (trapezoidal profile). Consistent with
+    # the executor's SITL WP_SPD so the duration estimate matches.
+    local_v_max: 0.5
+
+    # Local trajectory acceleration limit [m/s^2].
+    local_a_max: 2.0
+
+    # Fixed resampling step of the emitted local trajectory [s].
+    resample_dt: 0.05
+
+    # --- interfaces -------------------------------------------------------------
+
+    # Live OctoMap (ColorOcTree from RTAB-Map; TRANSIENT_LOCAL so the latched
+    # map is picked up at startup). Every update is a re-plan trigger.
+    octomap_topic: "/octomap_binary"
+
+    # Global path input (nav_msgs/Path mirror published by path_planner_3d).
+    # The local goal is chosen ON this path, inside the visibility region.
+    global_path_topic: "/traj3d/path"
+
+    # Local trajectory output (Trajectory3D). In Phase 2 the executor's
+    # traj3d_topic is repointed here; in Phase 1 it is published but unconsumed
+    # (the executor still flies the global /traj3d/trajectory).
+    local_traj_topic: "/traj3d/local_trajectory"
+
+    # RViz mirror of the local path (nav_msgs/Path) -- RViz cannot render the
+    # custom Trajectory3D message.
+    local_path_topic: "/traj3d/local_path"
+
+    # Status string for nav_goal_node escalation (Phase 2).
+    local_status_topic: "/traj3d/local_status"
+
+    # Camera intrinsics source (runtime override; plan §4.1: use camera_info,
+    # not hard-coded raw-sensor values). The defaults below are the live
+    # rectified left camera (2027-01-02: fx=fy=267.24 cx=320 cy=240 640x480).
+    camera_info_topic: "/stereo/stereo_camera/left/camera_info"
+    cam_fx: 267.24
+    cam_fy: 267.24
+    cam_cx: 320.0
+    cam_cy: 240.0
+    cam_width: 640.0
+    cam_height: 480.0
+    cam_near: 0.1
+
+    # Frames: TF lookups map->base_link (drone pose) and map->camera_frame.
+    map_frame: "map"
+    base_frame: "base_link"
+    camera_frame: "camera_left_optical_link"
+
+# NOTE: the escalation parameters (escalation_failures, escalation_cooldown,
+# local_missing_timeout) listed in plan §4.7 are consumed by nav_goal_node
+# (the orchestrator), not this node -- they live in nav_goal_node.yaml and are
+# added in Phase 2 (plan §4.5).

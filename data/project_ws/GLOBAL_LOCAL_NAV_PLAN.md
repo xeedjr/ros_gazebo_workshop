@@ -1,6 +1,6 @@
 # Global–Local 3D Navigation Plan — Visibility-Bounded Local Planner over the Stereo Camera Region
 
-Status: IN PROGRESS (Phase 0 waypoint-executor gate verified 2027-01-02; Phase 1 next)
+Status: IN PROGRESS (Phase 1 `local_planner_3d` implemented + core mechanism verified live 2027-01-02; final clean verification flight + Phase 2 next)
 Date: 2027-01-02
 Scope: the iris_fpv ArduPilot SITL stack in this workspace (ROS 2 Jazzy + Gazebo, container `ros2_gazebo`), `nav2_3d:=true` navigation mode only.
 Companion docs: `NAVIGATION.md`, `TRUE_3D_NAVIGATION_PLAN.md`, `SLAM_MODE_CONTROL.md`, `AGENTS.md` (this directory)
@@ -527,3 +527,38 @@ Flight-test matrix (each logged with `/nav/status` trace):
   multi-leg waypoint scenario deferred to the Phase 3 matrix (stream path unchanged in
   the diff). Waypoint executor committed; Phase 1 (`local_planner_3d`) is next. Full
   detail in `TRUE_3D_NAVIGATION_PLAN.md` §11.
+- **2027-01-02** — **Phase 1 `local_planner_3d` implemented; core mechanism verified
+  live.** New node `fpv_3d_nav/src/local_planner_3d.cpp` (+ CMake `local_planner_3d`
+  exe, `sensor_msgs` dep; `config/local_planner_3d.yaml`; launched in the nav group at
+  t=60 s behind `nav2_3d:=true`). Design per §4.1/§4.3: visibility region = camera
+  frustum (runtime `camera_info` intrinsics, `camera_left_optical_link` TF) ∩ sphere
+  (`local_range` 4.0 m); local goal = furthest point ON THE GLOBAL PATH (`/traj3d/path`)
+  inside the region and within `local_range - local_border_m` (3.5 m), with R5
+  hysteresis; RRTConnect local solve (0.5 s budget) over a box about the drone whose
+  validity checker = the SAME sphere model as the global planner (`collision_check.hpp`,
+  identical `robot_radius`/`min_component_voxels`/`min_occupancy`) ANDed with the
+  visibility test; re-plans on every `/octomap_binary` update + a periodic timer.
+  Publishes `/traj3d/local_trajectory` (Trajectory3D), `/traj3d/local_path` (nav_msgs/Path
+  RViz mirror), `/traj3d/local_status` (ok / no_global_path / no_progress / failed:<r> /
+  global_path_blocked). **Live verification (single stack, `./start_sim.sh`):**
+  goal-capping + extension confirmed on an 8 m goal — the local goal pinned to the 3.5 m
+  sensing horizon and extended as the drone advanced (seq 239-243: y 5.47→6.27→7.02→
+  7.65→8.31, local path ~3.48-3.50 m), then shrank to the goal on approach; solve time
+  0-5 ms (budget 500 ms); status `no_global_path` before a goal, `ok` after. **Rate fix:**
+  first run throttled to 1.25 Hz because `last_solve_ns_` was stamped at solve completion
+  (next timer tick landed a hair under `local_replan_min_interval`); now stamped at trigger
+  with a 10% tolerance -> steady **2.5 Hz** (0.4 s cadence). **Visibility finding (honest
+  caveat):** an offline point-by-point check (`tmp/fpv_sim/phase1_visibility_check.py`,
+  `phase1_probe.py`) found some emitted samples outside the frustum — (a) a thin near-field
+  shell at d≈0.45-0.7 m (the apex-exemption sphere lets RRTConnect's first segment clip the
+  FOV edge) and (b) brief **yaw-alignment transients** (the frustum moves while the drone
+  rotates to face a new leg; two TF reads mid-turn disagree). Steady-state frustum math is
+  confirmed correct (drone aligned: `base_link` yaw 89.4°, camera optical forward = +y,
+  they agree). Added a visibility post-check (counts outside-frustum samples, WARN on far
+  leaks >1.5 m) for observability. In Phase 1 the executor still flies the GLOBAL
+  trajectory, so local paths are not flown; Phase 2's yaw-first executor aligns before each
+  leg and will not commit transient paths. **Pending:** the post-check is compiled but its
+  on-stack run is deferred — the final clean verification flight needs a stack restart,
+  which was blocked pending approval; the running stack had also begun degrading (stereo
+  odometry quality ~200, std dev ~0.19 m — the known SLAM/GPS-injection divergence of
+  §1 out-of-scope). Next: restart, one clean verification flight, then Phase 2.

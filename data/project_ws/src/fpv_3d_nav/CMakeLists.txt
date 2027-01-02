@@ -10,6 +10,7 @@ find_package(rosidl_default_generators REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
+find_package(sensor_msgs REQUIRED)
 
 # Phase B: path_planner_3d node (OMPL 3-D planner over RTAB-Map's live OctoMap).
 find_package(rclcpp REQUIRED)
@@ -56,6 +57,32 @@ ament_target_dependencies(path_planner_3d
 rosidl_get_typesupport_target(cpp_typesupport_target ${PROJECT_NAME} "rosidl_typesupport_cpp")
 target_link_libraries(path_planner_3d ${cpp_typesupport_target})
 
+# local_planner_3d (GLOBAL_LOCAL_NAV_PLAN.md Phase 1): visibility-bounded local
+# planner. Plans a short Trajectory3D ONLY inside the stereo-camera visibility
+# region (frustum ∩ local_range sphere), re-planning on every OctoMap update;
+# consumes the global path on /traj3d/path and publishes /traj3d/local_trajectory
+# + /traj3d/local_status. Reuses the SAME collision model as path_planner_3d via
+# collision_check.hpp (keep robot_radius / min_component_voxels / min_occupancy
+# identical to path_planner_3d.yaml).
+add_executable(local_planner_3d src/local_planner_3d.cpp)
+target_include_directories(local_planner_3d PRIVATE
+  ${OMPL_INCLUDE_DIRS}
+  ${OCTOMAP_INCLUDE_DIRS}
+)
+target_link_libraries(local_planner_3d
+  ${OMPL_LIBRARIES}
+  ${OCTOMAP_LIBRARIES}
+)
+ament_target_dependencies(local_planner_3d
+  rclcpp
+  octomap_msgs
+  nav_msgs
+  sensor_msgs
+  tf2
+  tf2_ros
+)
+target_link_libraries(local_planner_3d ${cpp_typesupport_target})
+
 # traj3d_audit (Phase B task B9): post-hoc collision audit of the latched
 # /traj3d/trajectory against the final OctoMap; exit 0 clean / 1 collisions /
 # 2 missing inputs. Shares the sphere model with the planner via
@@ -89,7 +116,7 @@ ament_target_dependencies(octomap_filter_node
   octomap_msgs
 )
 
-install(TARGETS path_planner_3d traj3d_audit octomap_filter_node
+install(TARGETS path_planner_3d local_planner_3d traj3d_audit octomap_filter_node
   DESTINATION lib/${PROJECT_NAME}
 )
 

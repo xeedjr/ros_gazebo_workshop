@@ -217,6 +217,23 @@ def generate_launch_description():
         condition=IfCondition(LaunchConfiguration('nav2_3d')),
     )
 
+    # Visibility-bounded LOCAL planner (GLOBAL_LOCAL_NAV_PLAN.md Phase 1):
+    # plans a short Trajectory3D ONLY inside the stereo-camera visibility region
+    # (frustum ∩ local_range sphere), re-planning on every OctoMap update.
+    # Consumes the global path on /traj3d/path (path_planner_3d's mirror) and
+    # publishes /traj3d/local_trajectory + /traj3d/local_status. In Phase 1 the
+    # executor still flies the global trajectory; the local planner is published
+    # for observation + the Phase 2 executor/orchestrator integration.
+    local_planner_3d = Node(
+        package='fpv_3d_nav',
+        executable='local_planner_3d',
+        name='local_planner_3d',
+        output='screen',
+        parameters=[os.path.join(pkg_project_bringup, 'config', 'local_planner_3d.yaml'),
+                    {'use_sim_time': use_sim_time}],
+        condition=IfCondition(LaunchConfiguration('nav2_3d')),
+    )
+
     # Planner path history: subscribes to path_planner_3d's /traj3d/path
     # mirror (one nav_msgs/Path per successful plan) and republishes the most
     # recent max_paths of them as a MarkerArray on /traj3d/path_history, so
@@ -462,7 +479,7 @@ print("Gazebo auto_play: done" if done else "Gazebo auto_play: could not resume 
     # up first.
     delayed_nav_actions = TimerAction(
         period=60.0,
-        actions=[nav_goal, path_planner_3d, planner_path_history],
+        actions=[nav_goal, path_planner_3d, local_planner_3d, planner_path_history],
     )
 
     return LaunchDescription([
